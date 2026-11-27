@@ -57,6 +57,23 @@ def insert_observation(indicator_id: int, source_id: int, fingerprint: str, verd
         session.refresh(observation)
         return observation
 
+def list_indicators(type: str | None = None, limit: int = 50, offset: int = 0):
+    with Session(engine) as session:
+        statement = select(Indicator)
+        if type:
+            statement = statement.where(Indicator.type == type)
+        statement = statement.offset(offset).limit(limit)
+        return session.exec(statement).all()
+
+def get_indicator_by_id(indicator_id: int):
+    with Session(engine) as session:
+        return session.get(Indicator, indicator_id)
+
+def get_observations_for_indicator(indicator_id: int):
+    with Session(engine) as session:
+        statement = select(Observation, Source.name).join(Source, Observation.source_id == Source.id).where(Observation.indicator_id == indicator_id)
+        return session.exec(statement).all()
+
 def get_user_by_username(username:str):
     with Session(engine) as session:
         statement = select(User).where(User.username == username)

@@ -4,7 +4,7 @@ from pydantic import BaseModel, Field
 import requests
 import secrets
 from datetime import datetime, timezone
-from database import get_user_by_username, engine, get_user_by_id, get_or_create_source, upsert_indicator, insert_observation
+from database import get_user_by_username, engine, get_user_by_id, get_or_create_source, upsert_indicator, insert_observation, list_indicators, get_indicator_by_id, get_observations_for_indicator
 from normalization import normalize_ip, normalize_domain
 from auth import hash_password, verify_password, create_access_token, get_user_id_from_token
 from models import User
@@ -33,6 +33,23 @@ class UserRegister(BaseModel):
 class UserLogin(BaseModel):
     username: str
     password: str
+
+class IndicatorOut(BaseModel):
+    id: int
+    type: str
+    canonical_value: str
+    risk_score: int | None
+    first_seen: datetime
+    last_seen: datetime
+
+class ObservationOut(BaseModel):
+    source: str
+    verdict: str
+    confidence: float | None
+    observed_at: datetime | None
+
+class IndicatorDetailOut(IndicatorOut):
+    observations: list[ObservationOut]
 
 bearer_scheme = HTTPBearer()
 def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme)):
@@ -253,6 +270,33 @@ def get_ip_intel(ip : str, current_user = Depends(get_current_user)):
     data = check_abuseipdb(ip=ip)
     persist_abuseipdb_observation(ip, data)
     return data
+
+@app.get("/indicators", response_model=list[IndicatorOut])
+def search_indicators(type: str | None = None, limit: int = 50, offset: int = 0, current_user = Depends(get_current_user)):
+    limit = min(limit, 100)
+    return list_indicators(type=type, limit=limit, offset=offset)
+
+@app.get("/indicators/{indicator_id}", response_model=IndicatorDetailOut)
+def get_indicator_detail(indicator_id: int, current_user = Depends(get_current_user)):
+    indicator = get_indicator_by_id(indicator_id)
+    if not indicator:
+        raise HTTPException(status_code=404, detail="indicator not found")
+
+    rows = get_observations_for_indicator(indicator_id)
+    observations = [
+        ObservationOut(source=source_name, verdict=observation.verdict, confidence=observation.confidence, observed_at=observation.observed_at)
+        for observation, source_name in rows
+    ]
+
+    return IndicatorDetailOut(
+        id=indicator.id,
+        type=indicator.type,
+        canonical_value=indicator.canonical_value,
+        risk_score=indicator.risk_score,
+        first_seen=indicator.first_seen,
+        last_seen=indicator.last_seen,
+        observations=observations,
+    )
 
 @app.post("/register", status_code=201)
 def register(user: UserRegister):

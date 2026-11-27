@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from database import get_or_create_source, upsert_indicator, insert_observation
+from database import get_or_create_source, upsert_indicator, insert_observation, list_indicators, get_indicator_by_id, get_observations_for_indicator
 
 def test_get_or_create_source_creates_when_missing(clean_db):
     source = get_or_create_source("abuseipdb")
@@ -49,3 +49,46 @@ def test_insert_observation_is_idempotent_on_source_and_fingerprint(clean_db):
     second = insert_observation(indicator.id, source.id, fingerprint="fp-1", verdict="benign")
 
     assert second.id == first.id
+
+def test_list_indicators_filters_by_type(clean_db):
+    now = datetime.now(timezone.utc)
+    upsert_indicator("ipv4", "8.8.8.8", now)
+    upsert_indicator("domain", "example.test", now)
+
+    results = list_indicators(type="domain")
+
+    assert len(results) == 1
+    assert results[0].canonical_value == "example.test"
+
+def test_list_indicators_respects_limit(clean_db):
+    now = datetime.now(timezone.utc)
+    upsert_indicator("ipv4", "1.1.1.1", now)
+    upsert_indicator("ipv4", "2.2.2.2", now)
+    upsert_indicator("ipv4", "3.3.3.3", now)
+
+    results = list_indicators(limit=2)
+
+    assert len(results) == 2
+
+def test_get_indicator_by_id_returns_none_when_missing(clean_db):
+    assert get_indicator_by_id(999) is None
+
+def test_get_indicator_by_id_returns_the_indicator(clean_db):
+    created = upsert_indicator("ipv4", "8.8.8.8", datetime.now(timezone.utc))
+
+    found = get_indicator_by_id(created.id)
+
+    assert found.id == created.id
+    assert found.canonical_value == "8.8.8.8"
+
+def test_get_observations_for_indicator_includes_source_name(clean_db):
+    source = get_or_create_source("abuseipdb")
+    indicator = upsert_indicator("ipv4", "8.8.8.8", datetime.now(timezone.utc))
+    insert_observation(indicator.id, source.id, fingerprint="fp-1", verdict="benign")
+
+    rows = get_observations_for_indicator(indicator.id)
+
+    assert len(rows) == 1
+    observation, source_name = rows[0]
+    assert source_name == "abuseipdb"
+    assert observation.verdict == "benign"
