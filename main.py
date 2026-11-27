@@ -1,0 +1,293 @@
+from fastapi import FastAPI, HTTPException, Header, Depends
+from ipaddress import ip_address
+from pydantic import BaseModel, Field
+import requests
+import secrets
+from datetime import datetime, timezone
+from database import get_user_by_username, engine, get_user_by_id, get_or_create_source, upsert_indicator, insert_observation
+from normalization import normalize_ip, normalize_domain
+from auth import hash_password, verify_password, create_access_token, get_user_id_from_token
+from models import User
+from sqlmodel import Session, select
+import json
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from config import CLIENT_API_KEY, ABUSEIPDB_API_KEY, ABUSEIPDB_URL, THREATFOX_API_KEY, THREATFOX_URL
+
+app = FastAPI()
+
+class IPRequest(BaseModel):
+    ip: str
+
+class IPIntelResponse(BaseModel):
+    ip: str = Field(alias="ipAddress")
+    abuse_score: int = Field(alias="abuseConfidenceScore", ge=0,le=100)
+    total_reports: int = Field(alias="totalReports", ge=0)
+    country: str | None = Field(default=None, alias="countryCode")
+    isp: str | None = None
+
+class UserRegister(BaseModel):
+    username: str
+    email: str
+    password: str
+
+class UserLogin(BaseModel):
+    username: str
+    password: str
+
+bearer_scheme = HTTPBearer()
+def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme)):
+    token = credentials.credentials
+    user_id = get_user_id_from_token(token)
+    cur_user = get_user_by_id(user_id)
+    if not cur_user:
+        raise HTTPException(status_code=401, detail="user doesn't exist")
+    return cur_user
+
+def verify_api_key(x_api_key : str = Header(default=None)):
+    if not x_api_key or not secrets.compare_digest(x_api_key, CLIENT_API_KEY):
+        raise HTTPException(status_code=401, detail="Invalid API key")
+    return True
+
+def check_abuseipdb(ip: str):
+    try:
+        address = ip_address(ip)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="invalid ip address")
+
+    if not address.is_global:
+        raise HTTPException(status_code=400, detail="only global ip addresses can be checked")
+
+    headers = {
+        "Key": ABUSEIPDB_API_KEY,
+        "Accept": "application/json"
+    }
+
+    param = {
+        "ipAddress": str(address),
+        "maxAgeInDays": 90
+    }
+
+    try:
+        response = requests.get(url=ABUSEIPDB_URL, headers=headers, params=param, timeout=10)
+        response.raise_for_status()
+
+    except requests.exceptions.Timeout:
+        raise HTTPException(status_code=504, detail="AbuseIPDB request timed out")
+    except requests.exceptions.HTTPError as e:
+        print(e.response.status_code)
+        #This is actually for the fastAPI service not authenticating
+        if e.response.status_code == 401:
+            #remember this is for a client and is a bad gateway error
+            raise HTTPException(status_code=502, detail="AbuseIPDB authentication failed")
+        else:
+            raise HTTPException(status_code=502, detail="Threat Inteligence Provider error")
+    except requests.exceptions.ConnectionError:
+        raise HTTPException(status_code=502, detail="Unable to connect to AbuseIPDB")
+
+    try:
+        data = response.json()
+        data = data["data"]
+    except (requests.exceptions.JSONDecodeError, KeyError):
+        raise HTTPException(status_code=502, detail="Invalid JSON response from AbuseIPDB")
+
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=502, detail="Unexcepted response format from AbuseIPDB")
+
+    # output = {}
+    # output["ip"] = data["ipAddress"]
+    # output["abuse_score"] = data["abuseConfidenceScore"]
+    # output["total_reports"] = data["totalReports"]
+    # output["country"] = data["countryCode"]
+    # output["isp"] = data.get("isp", "Unknown")
+
+    return data
+
+def map_abuseipdb_observation(ip: str, data: dict):
+    total_reports = data["totalReports"]
+    abuse_score = data["abuseConfidenceScore"]
+
+    if total_reports == 0:
+        verdict = "unknown"
+    elif data.get("isWhitelisted"):
+        verdict = "benign"
+    elif abuse_score >= 50:
+        verdict = "malicious"
+    elif abuse_score > 0:
+        verdict = "suspicious"
+    else:
+        verdict = "benign"
+
+    confidence = abuse_score / 100
+
+    last_reported_at = data.get("lastReportedAt")
+    if last_reported_at:
+        observed_at = datetime.fromisoformat(last_reported_at)
+        fingerprint = f"{ip}:{last_reported_at}"
+    else:
+        observed_at = None
+        fingerprint = f"{ip}:{datetime.now(timezone.utc).date()}"
+
+    return verdict, confidence, observed_at, fingerprint
+
+def persist_abuseipdb_observation(ip: str, data: dict):
+    verdict, confidence, observed_at, fingerprint = map_abuseipdb_observation(ip, data)
+    type_, canonical_value = normalize_ip(ip)
+
+    source = get_or_create_source("abuseipdb")
+    indicator = upsert_indicator(type_, canonical_value, datetime.now(timezone.utc))
+
+    return insert_observation(
+        indicator.id,
+        source.id,
+        fingerprint,
+        verdict,
+        confidence=confidence,
+        observed_at=observed_at,
+        evidence_metadata=data,
+    )
+
+def fetch_threatfox_iocs(days: int = 1):
+    headers = {
+        "Auth-Key": THREATFOX_API_KEY
+    }
+
+    body = {
+        "query": "get_iocs",
+        "days": days
+    }
+
+    try:
+        response = requests.post(url=THREATFOX_URL, headers=headers, json=body, timeout=10)
+        response.raise_for_status()
+
+    except requests.exceptions.Timeout:
+        raise HTTPException(status_code=504, detail="ThreatFox request timed out")
+    except requests.exceptions.HTTPError as e:
+        if e.response.status_code == 401:
+            raise HTTPException(status_code=502, detail="ThreatFox authentication failed")
+        else:
+            raise HTTPException(status_code=502, detail="Threat Inteligence Provider error")
+    except requests.exceptions.ConnectionError:
+        raise HTTPException(status_code=502, detail="Unable to connect to ThreatFox")
+
+    try:
+        data = response.json()
+        data = data["data"]
+    except (requests.exceptions.JSONDecodeError, KeyError):
+        raise HTTPException(status_code=502, detail="Invalid JSON response from ThreatFox")
+
+    if not isinstance(data, list):
+        raise HTTPException(status_code=502, detail="Unexcepted response format from ThreatFox")
+
+    return data
+
+def map_threatfox_observation(ioc: dict):
+    if ioc["ioc_type"] == "ip:port":
+        ip, _, port = ioc["ioc"].rpartition(":")
+        type_, canonical_value = normalize_ip(ip)
+    else:
+        type_, canonical_value = "domain", normalize_domain(ioc["ioc"])
+
+    verdict = "malicious"
+    confidence = ioc["confidence_level"] / 100
+
+    seen_at = ioc["last_seen"] or ioc["first_seen"]
+    observed_at = datetime.strptime(seen_at, "%Y-%m-%d %H:%M:%S UTC").replace(tzinfo=timezone.utc)
+
+    fingerprint = ioc["id"]
+
+    return type_, canonical_value, verdict, confidence, observed_at, fingerprint
+
+def persist_threatfox_observation(ioc: dict):
+    type_, canonical_value, verdict, confidence, observed_at, fingerprint = map_threatfox_observation(ioc)
+
+    source = get_or_create_source("threatfox")
+    indicator = upsert_indicator(type_, canonical_value, datetime.now(timezone.utc))
+
+    return insert_observation(
+        indicator.id,
+        source.id,
+        fingerprint,
+        verdict,
+        confidence=confidence,
+        observed_at=observed_at,
+        evidence_metadata=ioc,
+    )
+
+@app.get("/")
+def home():
+    return {"message" : "threat inteligence platform is running"}
+
+@app.get("/analyze/{ip}")
+def analyze_ip(ip: str):
+    try:
+        address = ip_address(ip)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="invalid IP address")
+
+    return {
+        "ip": str(address),
+        "version" : address.version,
+        "is_private": address.is_private,
+        "is_global":address.is_global
+    }
+
+
+@app.post("/analyze")
+def analyze_ip_post(ip : IPRequest):
+    try:
+        address = ip_address(ip.ip)
+    except ValueError:
+        raise HTTPException(status_code=400, detail= "invalid IP address")
+
+    return {
+        "ip": str(address),
+        "version" : address.version,
+        "is_private": address.is_private,
+        "is_global":address.is_global
+        }
+
+
+@app.get("/intel/{ip}", response_model=IPIntelResponse, response_model_by_alias=True) #remember True v False distinction
+def get_ip_intel(ip : str, current_user = Depends(get_current_user)):
+    data = check_abuseipdb(ip=ip)
+    persist_abuseipdb_observation(ip, data)
+    return data
+
+@app.post("/register", status_code=201)
+def register(user: UserRegister):
+    existing_user = get_user_by_username(user.username)
+    if existing_user:
+        raise HTTPException(status_code=409, detail="Username already taken")
+
+
+    hashed_password = hash_password(user.password)
+    new_user = User(username=user.username, email=user.email, hashed_password=hashed_password)
+
+    with Session(engine) as session:
+        session.add(new_user)
+        session.commit()
+        session.refresh(new_user)
+
+    return {
+        "id": new_user.id,
+        "username": new_user.username,
+        "email": new_user.email
+    }
+
+@app.post("/login")
+def login(user: UserLogin):
+    login_user = get_user_by_username(user.username)
+    if not login_user:
+        raise HTTPException(status_code=401, detail="invalid username or password")
+
+    login_auth = verify_password(user.password, login_user.hashed_password)
+    if not login_auth:
+        raise HTTPException(status_code=401, detail="invalid username or password")
+
+    access_token  = create_access_token(login_user.id)
+
+    return {
+        "access_token": access_token,
+        "token_type": "bearer"
+    }

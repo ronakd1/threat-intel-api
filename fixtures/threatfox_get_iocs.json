@@ -1,0 +1,43 @@
+{
+  "query_status": "ok",
+  "data": [
+    {
+      "id": "100001",
+      "ioc": "example-malware-c2.test",
+      "ioc_type": "domain",
+      "ioc_type_desc": "Domain",
+      "threat_type": "botnet_cc",
+      "threat_type_desc": "Botnet C2",
+      "malware": "win.fakemalware",
+      "malware_printable": "FakeMalware",
+      "malware_alias": null,
+      "malware_malpedia": "https://malpedia.caad.fkie.fraunhofer.de/details/win.fakemalware",
+      "confidence_level": 80,
+      "first_seen": "2026-01-01 10:00:00 UTC",
+      "last_seen": "2026-01-02 12:00:00 UTC",
+      "reference": null,
+      "reporter": "example_reporter",
+      "tags": ["exe"],
+      "malware_samples": []
+    },
+    {
+      "id": "100002",
+      "ioc": "192.88.99.1:4444",
+      "ioc_type": "ip:port",
+      "ioc_type_desc": "IP:Port",
+      "threat_type": "botnet_cc",
+      "threat_type_desc": "Botnet C2",
+      "malware": "win.fakemalware",
+      "malware_printable": "FakeMalware",
+      "malware_alias": null,
+      "malware_malpedia": "https://malpedia.caad.fkie.fraunhofer.de/details/win.fakemalware",
+      "confidence_level": 90,
+      "first_seen": "2026-01-03 08:00:00 UTC",
+      "last_seen": null,
+      "reference": null,
+      "reporter": "example_reporter",
+      "tags": [],
+      "malware_samples": []
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+import os
+from dotenv import load_dotenv
+
+load_dotenv()
+
+CLIENT_API_KEY = os.getenv("CLIENT_API_KEY")
+
+DATABASE_URL = os.getenv("DATABASE_URL", "postgresql+psycopg://tip:local_dev_password@localhost:5432/tip")
+
+ABUSEIPDB_API_KEY = os.getenv("ABUSEIPDB_API_KEY")
+ABUSEIPDB_URL = "https://api.abuseipdb.com/api/v2/check"
+
+THREATFOX_API_KEY = os.getenv("THREATFOX_API_KEY")
+THREATFOX_URL = "https://threatfox-api.abuse.ch/api/v1/"
+
+SECRET_KEY = os.getenv("JWT_SECRET_KEY")
+ALGORITHM = "HS256"
+ACCESS_TOKEN_EXPIRE_MINUTES = 30
+
+if not SECRET_KEY:
+    raise RuntimeError("JWT_SECRET_KEY is missing")
