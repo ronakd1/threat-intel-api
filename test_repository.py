@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from database import get_or_create_source, upsert_indicator, insert_observation, list_indicators, get_indicator_by_id, get_observations_for_indicator
+from database import get_or_create_source, upsert_indicator, insert_observation, list_indicators, get_indicator_by_id, get_observations_for_indicator, get_observations_with_source_reliability, update_indicator_risk_score
 
 def test_get_or_create_source_creates_when_missing(clean_db):
     source = get_or_create_source("abuseipdb")
@@ -92,3 +92,23 @@ def test_get_observations_for_indicator_includes_source_name(clean_db):
     observation, source_name = rows[0]
     assert source_name == "abuseipdb"
     assert observation.verdict == "benign"
+
+def test_get_observations_with_source_reliability_includes_weight(clean_db):
+    source = get_or_create_source("abuseipdb")
+    indicator = upsert_indicator("ipv4", "8.8.8.8", datetime.now(timezone.utc))
+    insert_observation(indicator.id, source.id, fingerprint="fp-1", verdict="benign")
+
+    rows = get_observations_with_source_reliability(indicator.id)
+
+    assert len(rows) == 1
+    observation, reliability_weight = rows[0]
+    assert reliability_weight == 1.0
+    assert observation.verdict == "benign"
+
+def test_update_indicator_risk_score_writes_score(clean_db):
+    indicator = upsert_indicator("ipv4", "8.8.8.8", datetime.now(timezone.utc))
+
+    updated = update_indicator_risk_score(indicator.id, risk_score=75, score_version=1)
+
+    assert updated.risk_score == 75
+    assert updated.score_version == 1

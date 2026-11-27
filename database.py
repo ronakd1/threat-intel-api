@@ -74,6 +74,21 @@ def get_observations_for_indicator(indicator_id: int):
         statement = select(Observation, Source.name).join(Source, Observation.source_id == Source.id).where(Observation.indicator_id == indicator_id)
         return session.exec(statement).all()
 
+def get_observations_with_source_reliability(indicator_id: int):
+    with Session(engine) as session:
+        statement = select(Observation, Source.reliability_weight).join(Source, Observation.source_id == Source.id).where(Observation.indicator_id == indicator_id)
+        return session.exec(statement).all()
+
+def update_indicator_risk_score(indicator_id: int, risk_score: int | None, score_version: int):
+    with Session(engine) as session:
+        indicator = session.get(Indicator, indicator_id)
+        indicator.risk_score = risk_score
+        indicator.score_version = score_version
+        session.add(indicator)
+        session.commit()
+        session.refresh(indicator)
+        return indicator
+
 def get_user_by_username(username:str):
     with Session(engine) as session:
         statement = select(User).where(User.username == username)

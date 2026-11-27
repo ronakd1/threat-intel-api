@@ -4,8 +4,11 @@ from pydantic import BaseModel, Field
 import requests
 import secrets
 from datetime import datetime, timezone
-from database import get_user_by_username, engine, get_user_by_id, get_or_create_source, upsert_indicator, insert_observation, list_indicators, get_indicator_by_id, get_observations_for_indicator
+from database import get_user_by_username, engine, get_user_by_id, get_or_create_source, upsert_indicator, insert_observation, list_indicators, get_indicator_by_id, get_observations_for_indicator, get_observations_with_source_reliability, update_indicator_risk_score
 from normalization import normalize_ip, normalize_domain
+from scoring import score_observations
+
+SCORE_VERSION = 1
 from auth import hash_password, verify_password, create_access_token, get_user_id_from_token
 from models import User
 from sqlmodel import Session, select
@@ -153,7 +156,7 @@ def persist_abuseipdb_observation(ip: str, data: dict):
     source = get_or_create_source("abuseipdb")
     indicator = upsert_indicator(type_, canonical_value, datetime.now(timezone.utc))
 
-    return insert_observation(
+    observation = insert_observation(
         indicator.id,
         source.id,
         fingerprint,
@@ -162,6 +165,8 @@ def persist_abuseipdb_observation(ip: str, data: dict):
         observed_at=observed_at,
         evidence_metadata=data,
     )
+    recompute_indicator_risk_score(indicator.id)
+    return observation
 
 def fetch_threatfox_iocs(days: int = 1):
     headers = {
@@ -221,7 +226,7 @@ def persist_threatfox_observation(ioc: dict):
     source = get_or_create_source("threatfox")
     indicator = upsert_indicator(type_, canonical_value, datetime.now(timezone.utc))
 
-    return insert_observation(
+    observation = insert_observation(
         indicator.id,
         source.id,
         fingerprint,
@@ -230,6 +235,26 @@ def persist_threatfox_observation(ioc: dict):
         observed_at=observed_at,
         evidence_metadata=ioc,
     )
+    recompute_indicator_risk_score(indicator.id)
+    return observation
+
+def recompute_indicator_risk_score(indicator_id: int):
+    rows = get_observations_with_source_reliability(indicator_id)
+    now = datetime.now(timezone.utc)
+
+    scoring_inputs = [
+        {
+            "source_id": observation.source_id,
+            "verdict": observation.verdict,
+            "confidence": observation.confidence,
+            "reliability_weight": reliability_weight,
+            "age_days": (now - (observation.observed_at or observation.ingested_at)).days,
+        }
+        for observation, reliability_weight in rows
+    ]
+
+    risk_score = score_observations(scoring_inputs)
+    return update_indicator_risk_score(indicator_id, risk_score=risk_score, score_version=SCORE_VERSION)
 
 @app.get("/")
 def home():
