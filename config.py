@@ -16,6 +16,10 @@ ABUSEIPDB_URL = "https://api.abuseipdb.com/api/v2/check"
 THREATFOX_API_KEY = os.getenv("THREATFOX_API_KEY")
 THREATFOX_URL = "https://threatfox-api.abuse.ch/api/v1/"
 
+URLHAUS_API_KEY = os.getenv("URLHAUS_API_KEY", THREATFOX_API_KEY)
+URLHAUS_URL = "https://urlhaus-api.abuse.ch/v1/urls/recent/"
+URLHAUS_REFRESH_MINUTES = int(os.getenv("URLHAUS_REFRESH_MINUTES", "15"))
+
 SECRET_KEY = os.getenv("JWT_SECRET_KEY")
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 30

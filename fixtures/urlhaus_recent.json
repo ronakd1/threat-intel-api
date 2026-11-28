@@ -1,0 +1,31 @@
+{
+  "query_status": "ok",
+  "urls": [
+    {
+      "id": "200001",
+      "urlhaus_reference": "https://urlhaus.abuse.ch/url/200001/",
+      "url": "http://malicious-payload-host.test/drop/r4z0r.exe",
+      "url_status": "online",
+      "host": "malicious-payload-host.test",
+      "date_added": "2026-01-01 10:00:00 UTC",
+      "threat": "malware_download",
+      "blacklists": {"spamhaus_dbl": "not listed", "surbl": "not listed"},
+      "reporter": "example_reporter",
+      "larted": "true",
+      "tags": ["exe"]
+    },
+    {
+      "id": "200002",
+      "urlhaus_reference": "https://urlhaus.abuse.ch/url/200002/",
+      "url": "http://192.88.99.1:8080/payload",
+      "url_status": "offline",
+      "host": "192.88.99.1",
+      "date_added": "2026-01-02 09:00:00 UTC",
+      "threat": "malware_download",
+      "blacklists": {"spamhaus_dbl": "not listed", "surbl": "not listed"},
+      "reporter": "example_reporter",
+      "larted": "false",
+      "tags": []
+    }
+  ]
+}

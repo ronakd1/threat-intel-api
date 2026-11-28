@@ -5,7 +5,7 @@ import requests
 import secrets
 from datetime import datetime, timezone
 from database import get_user_by_username, engine, get_user_by_id, get_or_create_source, upsert_indicator, insert_observation, list_indicators, get_indicator_by_id, get_observations_for_indicator, get_observations_with_source_reliability, update_indicator_risk_score, insert_security_event, find_indicator, insert_match, create_alert, get_event_by_id, list_alerts, get_alert_by_id, update_alert_status
-from normalization import normalize_ip, normalize_domain
+from normalization import normalize_ip, normalize_domain, normalize_url
 from scoring import score_observations, severity_for_score
 
 SCORE_VERSION = 1
@@ -14,7 +14,7 @@ from models import User
 from sqlmodel import Session, select
 import json
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from config import CLIENT_API_KEY, ABUSEIPDB_API_KEY, ABUSEIPDB_URL, THREATFOX_API_KEY, THREATFOX_URL
+from config import CLIENT_API_KEY, ABUSEIPDB_API_KEY, ABUSEIPDB_URL, THREATFOX_API_KEY, THREATFOX_URL, URLHAUS_API_KEY, URLHAUS_URL
 
 app = FastAPI()
 
@@ -285,6 +285,78 @@ def ingest_threatfox_iocs(iocs: list[dict]):
             skipped += 1
 
     return {"fetched": len(iocs), "persisted": persisted, "skipped": skipped}
+
+def fetch_urlhaus_urls(limit: int = 100):
+    headers = {
+        "Auth-Key": URLHAUS_API_KEY
+    }
+
+    try:
+        response = requests.get(url=f"{URLHAUS_URL}limit/{limit}/", headers=headers, timeout=10)
+        response.raise_for_status()
+
+    except requests.exceptions.Timeout:
+        raise HTTPException(status_code=504, detail="URLhaus request timed out")
+    except requests.exceptions.HTTPError as e:
+        if e.response.status_code == 401:
+            raise HTTPException(status_code=502, detail="URLhaus authentication failed")
+        else:
+            raise HTTPException(status_code=502, detail="Threat Inteligence Provider error")
+    except requests.exceptions.ConnectionError:
+        raise HTTPException(status_code=502, detail="Unable to connect to URLhaus")
+
+    try:
+        data = response.json()
+        data = data["urls"]
+    except (requests.exceptions.JSONDecodeError, KeyError):
+        raise HTTPException(status_code=502, detail="Invalid JSON response from URLhaus")
+
+    if not isinstance(data, list):
+        raise HTTPException(status_code=502, detail="Unexcepted response format from URLhaus")
+
+    return data
+
+def map_urlhaus_observation(entry: dict):
+    type_, canonical_value = normalize_url(entry["url"])
+
+    verdict = "malicious"
+    confidence = 1.0
+
+    observed_at = datetime.strptime(entry["date_added"], "%Y-%m-%d %H:%M:%S UTC").replace(tzinfo=timezone.utc)
+    fingerprint = str(entry["id"])
+
+    return type_, canonical_value, verdict, confidence, observed_at, fingerprint
+
+def persist_urlhaus_observation(entry: dict):
+    type_, canonical_value, verdict, confidence, observed_at, fingerprint = map_urlhaus_observation(entry)
+
+    source = get_or_create_source("urlhaus")
+    indicator = upsert_indicator(type_, canonical_value, datetime.now(timezone.utc))
+
+    observation = insert_observation(
+        indicator.id,
+        source.id,
+        fingerprint,
+        verdict,
+        confidence=confidence,
+        observed_at=observed_at,
+        evidence_metadata=entry,
+    )
+    recompute_indicator_risk_score(indicator.id)
+    return observation
+
+def ingest_urlhaus_urls(entries: list[dict]):
+    persisted = 0
+    skipped = 0
+
+    for entry in entries:
+        try:
+            persist_urlhaus_observation(entry)
+            persisted += 1
+        except ValueError:
+            skipped += 1
+
+    return {"fetched": len(entries), "persisted": persisted, "skipped": skipped}
 
 def recompute_indicator_risk_score(indicator_id: int):
     rows = get_observations_with_source_reliability(indicator_id)
