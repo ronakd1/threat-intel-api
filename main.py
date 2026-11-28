@@ -4,7 +4,7 @@ from pydantic import BaseModel, Field
 import requests
 import secrets
 from datetime import datetime, timezone
-from database import get_user_by_username, engine, get_user_by_id, get_or_create_source, upsert_indicator, insert_observation, list_indicators, get_indicator_by_id, get_observations_for_indicator, get_observations_with_source_reliability, update_indicator_risk_score, insert_security_event, find_indicator, insert_match, create_alert, get_event_by_id, list_alerts, get_alert_by_id, update_alert_status
+from database import get_user_by_username, engine, get_user_by_id, get_or_create_source, upsert_indicator, insert_observation, list_indicators, get_indicator_by_id, get_observations_for_indicator, get_observations_with_source_reliability, update_indicator_risk_score, insert_security_event, find_indicator, insert_match, create_alert, get_event_by_id, list_alerts, get_alert_by_id, update_alert_status, get_or_create_relationship, get_relationships_for_indicator
 from normalization import normalize_ip, normalize_domain, normalize_url
 from scoring import score_observations, severity_for_score
 
@@ -53,6 +53,13 @@ class ObservationOut(BaseModel):
 
 class IndicatorDetailOut(IndicatorOut):
     observations: list[ObservationOut]
+
+class RelationshipOut(BaseModel):
+    direction: str
+    relation_type: str
+    related_indicator_id: int
+    related_indicator_type: str
+    related_indicator_value: str
 
 class EventIn(BaseModel):
     source: str
@@ -343,7 +350,20 @@ def persist_urlhaus_observation(entry: dict):
         evidence_metadata=entry,
     )
     recompute_indicator_risk_score(indicator.id)
+    link_url_to_host(indicator.id, entry.get("host"), observation.id)
     return observation
+
+def link_url_to_host(url_indicator_id: int, host: str | None, observation_id: int):
+    if not host:
+        return
+
+    try:
+        host_type, host_value = normalize_ip(host)
+    except ValueError:
+        host_type, host_value = "domain", normalize_domain(host)
+
+    host_indicator = upsert_indicator(host_type, host_value, datetime.now(timezone.utc))
+    get_or_create_relationship(url_indicator_id, host_indicator.id, "hosted_on", observation_id)
 
 def ingest_urlhaus_urls(entries: list[dict]):
     persisted = 0
@@ -460,6 +480,24 @@ def get_indicator_detail(indicator_id: int, current_user = Depends(get_current_u
         last_seen=indicator.last_seen,
         observations=observations,
     )
+
+@app.get("/indicators/{indicator_id}/relationships", response_model=list[RelationshipOut])
+def get_indicator_relationships(indicator_id: int, current_user = Depends(get_current_user)):
+    indicator = get_indicator_by_id(indicator_id)
+    if not indicator:
+        raise HTTPException(status_code=404, detail="indicator not found")
+
+    rows = get_relationships_for_indicator(indicator_id)
+    return [
+        RelationshipOut(
+            direction=direction,
+            relation_type=relationship.relation_type,
+            related_indicator_id=related.id,
+            related_indicator_type=related.type,
+            related_indicator_value=related.canonical_value,
+        )
+        for direction, relationship, related in rows
+    ]
 
 @app.post("/events", status_code=202)
 def submit_event(event: EventIn, authorized: bool = Depends(verify_api_key)):

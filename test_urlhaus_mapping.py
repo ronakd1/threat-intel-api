@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 from datetime import datetime, timezone
 from main import map_urlhaus_observation, persist_urlhaus_observation, ingest_urlhaus_urls
+from database import get_relationships_for_indicator
 
 FIXTURE = json.loads(Path("fixtures/urlhaus_recent.json").read_text())
 DOMAIN_URL = FIXTURE["urls"][0]
@@ -48,3 +49,26 @@ def test_ingest_urlhaus_urls_skips_malformed_entries_without_aborting_batch(clea
     result = ingest_urlhaus_urls([DOMAIN_URL, IP_URL, bad_entry])
 
     assert result == {"fetched": 3, "persisted": 2, "skipped": 1}
+
+def test_persist_urlhaus_observation_links_url_to_its_host(clean_db):
+    observation = persist_urlhaus_observation(IP_URL)
+
+    url_indicator_id = observation.indicator_id
+    results = get_relationships_for_indicator(url_indicator_id)
+
+    assert len(results) == 1
+    direction, relationship, related_indicator = results[0]
+    assert direction == "outgoing"
+    assert relationship.relation_type == "hosted_on"
+    assert related_indicator.type == "ipv4"
+    assert related_indicator.canonical_value == "192.88.99.1"
+
+def test_persist_urlhaus_observation_links_domain_hosted_url_to_domain_type(clean_db):
+    observation = persist_urlhaus_observation(DOMAIN_URL)
+
+    results = get_relationships_for_indicator(observation.indicator_id)
+
+    assert len(results) == 1
+    direction, relationship, related_indicator = results[0]
+    assert related_indicator.type == "domain"
+    assert related_indicator.canonical_value == "malicious-payload-host.test"

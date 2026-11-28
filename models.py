@@ -79,3 +79,13 @@ class Alert(SQLModel, table=True):
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
+class Relationship(SQLModel, table=True):
+    __tablename__ = "relationships"
+    __table_args__ = (UniqueConstraint("from_indicator_id", "to_indicator_id", "relation_type"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    from_indicator_id: int = Field(foreign_key="indicators.id")
+    to_indicator_id: int = Field(foreign_key="indicators.id")
+    relation_type: str
+    evidence_observation_id: int = Field(foreign_key="observations.id")
+

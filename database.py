@@ -1,5 +1,5 @@
 from sqlmodel import create_engine
-from models import User, Source, Indicator, Observation, SecurityEvent, Match, Alert
+from models import User, Source, Indicator, Observation, SecurityEvent, Match, Alert, Relationship
 from sqlmodel import Session, select
 from config import DATABASE_URL
 from datetime import datetime, timezone
@@ -166,6 +166,38 @@ def update_alert_status(alert_id: int, status: str):
         session.commit()
         session.refresh(alert)
         return alert
+
+def get_or_create_relationship(from_indicator_id: int, to_indicator_id: int, relation_type: str, evidence_observation_id: int):
+    with Session(engine) as session:
+        statement = select(Relationship).where(
+            Relationship.from_indicator_id == from_indicator_id,
+            Relationship.to_indicator_id == to_indicator_id,
+            Relationship.relation_type == relation_type,
+        )
+        existing = session.exec(statement).first()
+        if existing:
+            return existing
+
+        relationship = Relationship(
+            from_indicator_id=from_indicator_id,
+            to_indicator_id=to_indicator_id,
+            relation_type=relation_type,
+            evidence_observation_id=evidence_observation_id,
+        )
+        session.add(relationship)
+        session.commit()
+        session.refresh(relationship)
+        return relationship
+
+def get_relationships_for_indicator(indicator_id: int):
+    with Session(engine) as session:
+        outgoing_statement = select(Relationship, Indicator).join(Indicator, Relationship.to_indicator_id == Indicator.id).where(Relationship.from_indicator_id == indicator_id)
+        outgoing = [("outgoing", relationship, indicator) for relationship, indicator in session.exec(outgoing_statement).all()]
+
+        incoming_statement = select(Relationship, Indicator).join(Indicator, Relationship.from_indicator_id == Indicator.id).where(Relationship.to_indicator_id == indicator_id)
+        incoming = [("incoming", relationship, indicator) for relationship, indicator in session.exec(incoming_statement).all()]
+
+        return outgoing + incoming
 
 def get_user_by_username(username:str):
     with Session(engine) as session:
