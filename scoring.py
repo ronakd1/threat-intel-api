@@ -24,3 +24,15 @@ def score_observations(observations: list[dict]):
         product_of_complements *= (1 - strength)
 
     return round(100 * (1 - product_of_complements))
+
+def severity_for_score(risk_score: int | None):
+    if risk_score is None:
+        return "Unknown"
+    elif risk_score < 30:
+        return "Low"
+    elif risk_score < 60:
+        return "Medium"
+    elif risk_score < 80:
+        return "High"
+    else:
+        return "Critical"

@@ -45,3 +45,37 @@ class Observation(SQLModel, table=True):
     expires_at: datetime | None = Field(default=None)
     evidence_metadata: dict | None = Field(default=None, sa_column=Column("metadata", JSONB))
 
+class SecurityEvent(SQLModel, table=True):
+    __tablename__ = "security_events"
+    __table_args__ = (UniqueConstraint("source", "external_event_id"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    source: str
+    external_event_id: str
+    occurred_at: datetime
+    received_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    event_type: str
+    hostname: str | None = Field(default=None)
+    payload: dict = Field(sa_column=Column(JSONB, nullable=False))
+
+class Match(SQLModel, table=True):
+    __tablename__ = "matches"
+    __table_args__ = (UniqueConstraint("event_id", "indicator_id", "matched_field"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    event_id: int = Field(foreign_key="security_events.id")
+    indicator_id: int = Field(foreign_key="indicators.id")
+    matched_field: str
+    risk_snapshot: int | None = Field(default=None)
+
+class Alert(SQLModel, table=True):
+    __tablename__ = "alerts"
+
+    id: int | None = Field(default=None, primary_key=True)
+    match_id: int = Field(foreign_key="matches.id", unique=True)
+    severity: str
+    status: str = Field(default="open")
+    assigned_user_id: int | None = Field(default=None, foreign_key="user.id")
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+

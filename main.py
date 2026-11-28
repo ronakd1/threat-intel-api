@@ -4,9 +4,9 @@ from pydantic import BaseModel, Field
 import requests
 import secrets
 from datetime import datetime, timezone
-from database import get_user_by_username, engine, get_user_by_id, get_or_create_source, upsert_indicator, insert_observation, list_indicators, get_indicator_by_id, get_observations_for_indicator, get_observations_with_source_reliability, update_indicator_risk_score
+from database import get_user_by_username, engine, get_user_by_id, get_or_create_source, upsert_indicator, insert_observation, list_indicators, get_indicator_by_id, get_observations_for_indicator, get_observations_with_source_reliability, update_indicator_risk_score, insert_security_event, find_indicator, insert_match, create_alert, get_event_by_id, list_alerts, get_alert_by_id, update_alert_status
 from normalization import normalize_ip, normalize_domain
-from scoring import score_observations
+from scoring import score_observations, severity_for_score
 
 SCORE_VERSION = 1
 from auth import hash_password, verify_password, create_access_token, get_user_id_from_token
@@ -53,6 +53,38 @@ class ObservationOut(BaseModel):
 
 class IndicatorDetailOut(IndicatorOut):
     observations: list[ObservationOut]
+
+class EventIn(BaseModel):
+    source: str
+    external_event_id: str
+    occurred_at: datetime
+    event_type: str
+    hostname: str | None = None
+    destination_ip: str | None = None
+    destination_port: int | None = None
+    process_name: str | None = None
+
+class EventOut(BaseModel):
+    id: int
+    source: str
+    external_event_id: str
+    occurred_at: datetime
+    received_at: datetime
+    event_type: str
+    hostname: str | None
+    payload: dict
+
+class AlertOut(BaseModel):
+    id: int
+    match_id: int
+    severity: str
+    status: str
+    assigned_user_id: int | None
+    created_at: datetime
+    updated_at: datetime
+
+class AlertUpdate(BaseModel):
+    status: str
 
 bearer_scheme = HTTPBearer()
 def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme)):
@@ -238,6 +270,22 @@ def persist_threatfox_observation(ioc: dict):
     recompute_indicator_risk_score(indicator.id)
     return observation
 
+def ingest_threatfox_iocs(iocs: list[dict]):
+    persisted = 0
+    skipped = 0
+
+    for ioc in iocs:
+        if ioc["ioc_type"] not in ("domain", "ip:port"):
+            continue
+
+        try:
+            persist_threatfox_observation(ioc)
+            persisted += 1
+        except ValueError:
+            skipped += 1
+
+    return {"fetched": len(iocs), "persisted": persisted, "skipped": skipped}
+
 def recompute_indicator_risk_score(indicator_id: int):
     rows = get_observations_with_source_reliability(indicator_id)
     now = datetime.now(timezone.utc)
@@ -255,6 +303,24 @@ def recompute_indicator_risk_score(indicator_id: int):
 
     risk_score = score_observations(scoring_inputs)
     return update_indicator_risk_score(indicator_id, risk_score=risk_score, score_version=SCORE_VERSION)
+
+def process_security_event(source: str, external_event_id: str, occurred_at, event_type: str, hostname: str | None, payload: dict):
+    event = insert_security_event(source, external_event_id, occurred_at, event_type, hostname, payload)
+
+    destination_ip = payload.get("destination_ip")
+    if destination_ip:
+        try:
+            type_, canonical_value = normalize_ip(destination_ip)
+        except ValueError:
+            return event
+
+        indicator = find_indicator(type_, canonical_value)
+        if indicator and indicator.risk_score is not None:
+            match = insert_match(event.id, indicator.id, "destination_ip", risk_snapshot=indicator.risk_score)
+            severity = severity_for_score(indicator.risk_score)
+            create_alert(match.id, severity=severity)
+
+    return event
 
 @app.get("/")
 def home():
@@ -322,6 +388,38 @@ def get_indicator_detail(indicator_id: int, current_user = Depends(get_current_u
         last_seen=indicator.last_seen,
         observations=observations,
     )
+
+@app.post("/events", status_code=202)
+def submit_event(event: EventIn, authorized: bool = Depends(verify_api_key)):
+    payload = event.model_dump(mode="json")
+    persisted = process_security_event(
+        event.source,
+        event.external_event_id,
+        event.occurred_at,
+        event.event_type,
+        event.hostname,
+        payload,
+    )
+    return {"id": persisted.id, "status": "accepted"}
+
+@app.get("/events/{event_id}", response_model=EventOut)
+def get_event(event_id: int, current_user = Depends(get_current_user)):
+    event = get_event_by_id(event_id)
+    if not event:
+        raise HTTPException(status_code=404, detail="event not found")
+    return event
+
+@app.get("/alerts", response_model=list[AlertOut])
+def search_alerts(status: str | None = None, limit: int = 50, offset: int = 0, current_user = Depends(get_current_user)):
+    limit = min(limit, 100)
+    return list_alerts(status=status, limit=limit, offset=offset)
+
+@app.patch("/alerts/{alert_id}", response_model=AlertOut)
+def patch_alert(alert_id: int, update: AlertUpdate, current_user = Depends(get_current_user)):
+    alert = get_alert_by_id(alert_id)
+    if not alert:
+        raise HTTPException(status_code=404, detail="alert not found")
+    return update_alert_status(alert_id, status=update.status)
 
 @app.post("/register", status_code=201)
 def register(user: UserRegister):

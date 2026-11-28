@@ -1,4 +1,4 @@
-from scoring import score_observations
+from scoring import score_observations, severity_for_score
 
 def test_no_observations_means_no_score():
     assert score_observations([]) is None
@@ -55,3 +55,16 @@ def test_lower_source_reliability_lowers_the_score():
 
     assert score_observations(full_reliability) == 100
     assert score_observations(half_reliability) == 50
+
+def test_severity_for_score_null_is_unknown():
+    assert severity_for_score(None) == "Unknown"
+
+def test_severity_for_score_boundaries():
+    assert severity_for_score(0) == "Low"
+    assert severity_for_score(29) == "Low"
+    assert severity_for_score(30) == "Medium"
+    assert severity_for_score(59) == "Medium"
+    assert severity_for_score(60) == "High"
+    assert severity_for_score(79) == "High"
+    assert severity_for_score(80) == "Critical"
+    assert severity_for_score(100) == "Critical"

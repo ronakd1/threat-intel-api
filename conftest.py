@@ -6,6 +6,6 @@ from database import engine
 @pytest.fixture
 def clean_db():
     with Session(engine) as session:
-        session.exec(text("TRUNCATE observations, indicators, sources RESTART IDENTITY CASCADE"))
+        session.exec(text("TRUNCATE alerts, matches, security_events, observations, indicators, sources RESTART IDENTITY CASCADE"))
         session.commit()
     yield

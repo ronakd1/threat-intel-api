@@ -7,6 +7,9 @@ CLIENT_API_KEY = os.getenv("CLIENT_API_KEY")
 
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql+psycopg://tip:local_dev_password@localhost:5432/tip")
 
+REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
+THREATFOX_REFRESH_MINUTES = int(os.getenv("THREATFOX_REFRESH_MINUTES", "15"))
+
 ABUSEIPDB_API_KEY = os.getenv("ABUSEIPDB_API_KEY")
 ABUSEIPDB_URL = "https://api.abuseipdb.com/api/v2/check"
 

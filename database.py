@@ -1,7 +1,8 @@
 from sqlmodel import create_engine
-from models import User, Source, Indicator, Observation
+from models import User, Source, Indicator, Observation, SecurityEvent, Match, Alert
 from sqlmodel import Session, select
 from config import DATABASE_URL
+from datetime import datetime, timezone
 
 engine = create_engine(DATABASE_URL)
 
@@ -65,6 +66,11 @@ def list_indicators(type: str | None = None, limit: int = 50, offset: int = 0):
         statement = statement.offset(offset).limit(limit)
         return session.exec(statement).all()
 
+def find_indicator(type: str, canonical_value: str):
+    with Session(engine) as session:
+        statement = select(Indicator).where(Indicator.type == type, Indicator.canonical_value == canonical_value)
+        return session.exec(statement).first()
+
 def get_indicator_by_id(indicator_id: int):
     with Session(engine) as session:
         return session.get(Indicator, indicator_id)
@@ -88,6 +94,78 @@ def update_indicator_risk_score(indicator_id: int, risk_score: int | None, score
         session.commit()
         session.refresh(indicator)
         return indicator
+
+def insert_security_event(source: str, external_event_id: str, occurred_at, event_type: str, hostname: str | None, payload: dict):
+    with Session(engine) as session:
+        statement = select(SecurityEvent).where(SecurityEvent.source == source, SecurityEvent.external_event_id == external_event_id)
+        existing = session.exec(statement).first()
+        if existing:
+            return existing
+
+        event = SecurityEvent(
+            source=source,
+            external_event_id=external_event_id,
+            occurred_at=occurred_at,
+            event_type=event_type,
+            hostname=hostname,
+            payload=payload,
+        )
+        session.add(event)
+        session.commit()
+        session.refresh(event)
+        return event
+
+def insert_match(event_id: int, indicator_id: int, matched_field: str, risk_snapshot: int | None = None):
+    with Session(engine) as session:
+        statement = select(Match).where(Match.event_id == event_id, Match.indicator_id == indicator_id, Match.matched_field == matched_field)
+        existing = session.exec(statement).first()
+        if existing:
+            return existing
+
+        match = Match(event_id=event_id, indicator_id=indicator_id, matched_field=matched_field, risk_snapshot=risk_snapshot)
+        session.add(match)
+        session.commit()
+        session.refresh(match)
+        return match
+
+def create_alert(match_id: int, severity: str):
+    with Session(engine) as session:
+        statement = select(Alert).where(Alert.match_id == match_id)
+        existing = session.exec(statement).first()
+        if existing:
+            return existing
+
+        alert = Alert(match_id=match_id, severity=severity)
+        session.add(alert)
+        session.commit()
+        session.refresh(alert)
+        return alert
+
+def get_event_by_id(event_id: int):
+    with Session(engine) as session:
+        return session.get(SecurityEvent, event_id)
+
+def list_alerts(status: str | None = None, limit: int = 50, offset: int = 0):
+    with Session(engine) as session:
+        statement = select(Alert)
+        if status:
+            statement = statement.where(Alert.status == status)
+        statement = statement.offset(offset).limit(limit)
+        return session.exec(statement).all()
+
+def get_alert_by_id(alert_id: int):
+    with Session(engine) as session:
+        return session.get(Alert, alert_id)
+
+def update_alert_status(alert_id: int, status: str):
+    with Session(engine) as session:
+        alert = session.get(Alert, alert_id)
+        alert.status = status
+        alert.updated_at = datetime.now(timezone.utc)
+        session.add(alert)
+        session.commit()
+        session.refresh(alert)
+        return alert
 
 def get_user_by_username(username:str):
     with Session(engine) as session:
