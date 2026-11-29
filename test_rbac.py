@@ -1,0 +1,56 @@
+from fastapi.testclient import TestClient
+from sqlmodel import Session, select
+from database import engine, get_user_by_username
+from models import User
+from main import app
+
+client = TestClient(app)
+
+def register_and_login(username: str, password: str = "testpass123"):
+    client.post("/register", json={"username": username, "email": f"{username}@example.com", "password": password})
+    token = client.post("/login", json={"username": username, "password": password}).json()["access_token"]
+    return {"Authorization": f"Bearer {token}"}
+
+def set_role(username: str, role: str):
+    with Session(engine) as session:
+        statement = select(User).where(User.username == username)
+        user = session.exec(statement).first()
+        user.role = role
+        session.add(user)
+        session.commit()
+
+def test_new_account_defaults_to_analyst_role(clean_db):
+    register_and_login("rbac_user1")
+    user = get_user_by_username("rbac_user1")
+    assert user.role == "analyst"
+
+def test_viewer_cannot_patch_alerts(clean_db):
+    headers = register_and_login("rbac_viewer")
+    set_role("rbac_viewer", "viewer")
+
+    r = client.patch("/alerts/1", json={"status": "resolved"}, headers=headers)
+
+    assert r.status_code == 403
+
+def test_viewer_can_still_access_viewer_level_routes(clean_db):
+    headers = register_and_login("rbac_viewer2")
+    set_role("rbac_viewer2", "viewer")
+
+    r = client.get("/indicators", headers=headers)
+
+    assert r.status_code == 200
+
+def test_analyst_can_access_viewer_level_routes(clean_db):
+    headers = register_and_login("rbac_analyst")
+
+    r = client.get("/indicators", headers=headers)
+
+    assert r.status_code == 200
+
+def test_admin_can_access_analyst_level_routes(clean_db):
+    headers = register_and_login("rbac_admin")
+    set_role("rbac_admin", "admin")
+
+    r = client.get("/alerts", headers=headers)
+
+    assert r.status_code == 200

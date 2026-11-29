@@ -8,6 +8,7 @@ class User(SQLModel, table=True):
     username: str
     email: str
     hashed_password: str
+    role: str = Field(default="analyst")
 
 class Source(SQLModel, table=True):
     __tablename__ = "sources"

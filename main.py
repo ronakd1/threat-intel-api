@@ -102,6 +102,15 @@ def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(bearer_
         raise HTTPException(status_code=401, detail="user doesn't exist")
     return cur_user
 
+ROLE_RANKS = {"viewer": 0, "analyst": 1, "admin": 2}
+
+def require_role(minimum_role: str):
+    def dependency(current_user = Depends(get_current_user)):
+        if ROLE_RANKS.get(current_user.role, -1) < ROLE_RANKS[minimum_role]:
+            raise HTTPException(status_code=403, detail="insufficient role")
+        return current_user
+    return dependency
+
 def verify_api_key(x_api_key : str = Header(default=None)):
     if not x_api_key or not secrets.compare_digest(x_api_key, CLIENT_API_KEY):
         raise HTTPException(status_code=401, detail="Invalid API key")
@@ -449,18 +458,18 @@ def analyze_ip_post(ip : IPRequest):
 
 
 @app.get("/intel/{ip}", response_model=IPIntelResponse, response_model_by_alias=True) #remember True v False distinction
-def get_ip_intel(ip : str, current_user = Depends(get_current_user)):
+def get_ip_intel(ip : str, current_user = Depends(require_role("analyst"))):
     data = check_abuseipdb(ip=ip)
     persist_abuseipdb_observation(ip, data)
     return data
 
 @app.get("/indicators", response_model=list[IndicatorOut])
-def search_indicators(type: str | None = None, limit: int = 50, offset: int = 0, current_user = Depends(get_current_user)):
+def search_indicators(type: str | None = None, limit: int = 50, offset: int = 0, current_user = Depends(require_role("viewer"))):
     limit = min(limit, 100)
     return list_indicators(type=type, limit=limit, offset=offset)
 
 @app.get("/indicators/{indicator_id}", response_model=IndicatorDetailOut)
-def get_indicator_detail(indicator_id: int, current_user = Depends(get_current_user)):
+def get_indicator_detail(indicator_id: int, current_user = Depends(require_role("viewer"))):
     indicator = get_indicator_by_id(indicator_id)
     if not indicator:
         raise HTTPException(status_code=404, detail="indicator not found")
@@ -482,7 +491,7 @@ def get_indicator_detail(indicator_id: int, current_user = Depends(get_current_u
     )
 
 @app.get("/indicators/{indicator_id}/relationships", response_model=list[RelationshipOut])
-def get_indicator_relationships(indicator_id: int, current_user = Depends(get_current_user)):
+def get_indicator_relationships(indicator_id: int, current_user = Depends(require_role("viewer"))):
     indicator = get_indicator_by_id(indicator_id)
     if not indicator:
         raise HTTPException(status_code=404, detail="indicator not found")
@@ -513,19 +522,19 @@ def submit_event(event: EventIn, authorized: bool = Depends(verify_api_key)):
     return {"id": persisted.id, "status": "accepted"}
 
 @app.get("/events/{event_id}", response_model=EventOut)
-def get_event(event_id: int, current_user = Depends(get_current_user)):
+def get_event(event_id: int, current_user = Depends(require_role("analyst"))):
     event = get_event_by_id(event_id)
     if not event:
         raise HTTPException(status_code=404, detail="event not found")
     return event
 
 @app.get("/alerts", response_model=list[AlertOut])
-def search_alerts(status: str | None = None, limit: int = 50, offset: int = 0, current_user = Depends(get_current_user)):
+def search_alerts(status: str | None = None, limit: int = 50, offset: int = 0, current_user = Depends(require_role("analyst"))):
     limit = min(limit, 100)
     return list_alerts(status=status, limit=limit, offset=offset)
 
 @app.patch("/alerts/{alert_id}", response_model=AlertOut)
-def patch_alert(alert_id: int, update: AlertUpdate, current_user = Depends(get_current_user)):
+def patch_alert(alert_id: int, update: AlertUpdate, current_user = Depends(require_role("analyst"))):
     alert = get_alert_by_id(alert_id)
     if not alert:
         raise HTTPException(status_code=404, detail="alert not found")
