@@ -19,6 +19,20 @@ const sampleSources = [
 ];
 
 describe("SourcesPage", () => {
+  it("shows a loading message while sources are being fetched", () => {
+    vi.spyOn(sourcesApi, "listSources").mockReturnValue(new Promise(() => {}));
+    renderPage();
+
+    expect(screen.getByText(/loading/i)).toBeInTheDocument();
+  });
+
+  it("shows an error message when listSources rejects", async () => {
+    vi.spyOn(sourcesApi, "listSources").mockRejectedValue(new Error("network error"));
+    renderPage();
+
+    expect(await screen.findByText(/network error/i)).toBeInTheDocument();
+  });
+
   it("renders each source's name and last_success_at, with a 'never' label when null", async () => {
     vi.spyOn(sourcesApi, "listSources").mockResolvedValue(sampleSources);
     renderPage();
@@ -27,5 +41,16 @@ describe("SourcesPage", () => {
     expect(screen.getByText("2026-01-01T00:00:00Z")).toBeInTheDocument();
     expect(screen.getByText("URLhaus")).toBeInTheDocument();
     expect(screen.getByText(/never/i)).toBeInTheDocument();
+  });
+
+  it("labels each column so the analyst can tell what a row's values mean", async () => {
+    vi.spyOn(sourcesApi, "listSources").mockResolvedValue(sampleSources);
+    renderPage();
+    await screen.findByText("AbuseIPDB");
+
+    expect(screen.getByRole("columnheader", { name: /name/i })).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: /status/i })).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: /reliability/i })).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: /last success/i })).toBeInTheDocument();
   });
 });

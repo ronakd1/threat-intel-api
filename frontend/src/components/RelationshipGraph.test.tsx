@@ -24,13 +24,13 @@ const sampleRelationship = {
 
 describe("RelationshipGraph", () => {
   it("renders the graph without throwing when relationships exist", () => {
-    render(<RelationshipGraph indicatorId={1} relationships={[sampleRelationship]} />);
+    render(<RelationshipGraph indicatorId={1} indicatorLabel="url: http://evil.test" relationships={[sampleRelationship]} />);
 
     expect(screen.queryByText(/no relationships found/i)).not.toBeInTheDocument();
   });
 
   it("shows a 'no relationships found' message for an empty array", () => {
-    render(<RelationshipGraph indicatorId={1} relationships={[]} />);
+    render(<RelationshipGraph indicatorId={1} indicatorLabel="url: http://evil.test" relationships={[]} />);
 
     expect(screen.getByText(/no relationships found/i)).toBeInTheDocument();
   });

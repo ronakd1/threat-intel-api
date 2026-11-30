@@ -29,10 +29,27 @@ describe("AlertsPage", () => {
     expect(screen.getByText("open")).toBeInTheDocument();
   });
 
+  it("labels each column so the analyst can tell what a row's values mean", async () => {
+    vi.spyOn(alertsApi, "listAlerts").mockResolvedValue([sampleAlert]);
+    renderPage();
+    await screen.findByText("Critical");
+
+    expect(screen.getByRole("columnheader", { name: /severity/i })).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: /status/i })).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: /created/i })).toBeInTheDocument();
+  });
+
   it("shows a 'no alerts' message for an empty result", async () => {
     vi.spyOn(alertsApi, "listAlerts").mockResolvedValue([]);
     renderPage();
     expect(await screen.findByText(/no alerts/i)).toBeInTheDocument();
+  });
+
+  it("shows a loading message while alerts are being fetched", () => {
+    vi.spyOn(alertsApi, "listAlerts").mockReturnValue(new Promise(() => {}));
+    renderPage();
+
+    expect(screen.getByText(/loading/i)).toBeInTheDocument();
   });
 
   it("shows an error message when listAlerts rejects", async () => {

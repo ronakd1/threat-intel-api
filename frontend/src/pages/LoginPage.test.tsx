@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { LoginPage } from "./LoginPage";
 import * as AuthContext from "../auth/AuthContext";
 
@@ -29,5 +29,25 @@ describe("LoginPage", () => {
     fireEvent.click(screen.getByRole("button", { name: /log in/i }));
 
     expect(await screen.findByText("invalid username or password")).toBeInTheDocument();
+  });
+
+  it("navigates to the index route on success, letting it pick the role-appropriate page", async () => {
+    const login = vi.fn().mockResolvedValue(undefined);
+    vi.spyOn(AuthContext, "useAuth").mockReturnValue({ token: null, login, logout: vi.fn() });
+
+    render(
+      <MemoryRouter initialEntries={["/login"]}>
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/" element={<p>index route</p>} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    fireEvent.change(screen.getByLabelText(/username/i), { target: { value: "alice" } });
+    fireEvent.change(screen.getByLabelText(/password/i), { target: { value: "secret" } });
+    fireEvent.click(screen.getByRole("button", { name: /log in/i }));
+
+    expect(await screen.findByText("index route")).toBeInTheDocument();
   });
 });

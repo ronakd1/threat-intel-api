@@ -15,12 +15,16 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
   if (!response.ok) {
     const body = await response.json().catch(() => ({ detail: response.statusText }))
 
-    if (response.status === 401) {
+    if (response.status === 401 && path !== "/login") {
       localStorage.removeItem("tip_token")
       window.location.href = "/login"
     }
 
-    throw new Error(body.detail ?? `Request failed with status ${response.status}`)
+    const error = new Error(body.detail ?? `Request failed with status ${response.status}`) as Error & {
+      status: number
+    }
+    error.status = response.status
+    throw error
   }
 
   return response.json()

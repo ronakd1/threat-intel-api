@@ -1,5 +1,6 @@
-import { Routes, Route, Navigate } from "react-router-dom"
+import { Routes, Route } from "react-router-dom"
 import { LoginPage } from "./pages/LoginPage"
+import { IndexRedirect } from "./pages/IndexRedirect"
 import { AlertsPage } from "./pages/AlertsPage"
 import { AlertDetailPage } from "./pages/AlertDetailPage"
 import { IndicatorsPage } from "./pages/IndicatorsPage"
@@ -19,12 +20,13 @@ function App() {
           </ProtectedRoute>
         }
       >
-        <Route index element={<Navigate to="/alerts" replace />} />
+        <Route index element={<IndexRedirect />} />
         <Route path="/alerts" element={<AlertsPage />} />
         <Route path="/alerts/:id" element={<AlertDetailPage />} />
         <Route path="/indicators" element={<IndicatorsPage />} />
         <Route path="/indicators/:id" element={<IndicatorDetailPage />} />
         <Route path="/sources" element={<SourcesPage />} />
+        <Route path="*" element={<p>Page not found.</p>} />
       </Route>
     </Routes>
   )

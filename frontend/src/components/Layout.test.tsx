@@ -22,7 +22,7 @@ function renderLayout() {
 }
 
 describe("Layout", () => {
-  it("shows the current username and role, and hides admin-only links for a viewer", async () => {
+  it("shows the current username and role, and hides the Alerts link for a viewer", async () => {
     vi.spyOn(client, "apiFetch").mockResolvedValue({ id: 1, username: "alice", role: "viewer" });
     vi.spyOn(AuthContext, "useAuth").mockReturnValue({ token: "tok", login: vi.fn(), logout: vi.fn() });
 
@@ -30,15 +30,15 @@ describe("Layout", () => {
 
     expect(await screen.findByText("alice")).toBeInTheDocument();
     expect(screen.getByText("viewer")).toBeInTheDocument();
-    expect(screen.queryByText(/audit logs/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /alerts/i })).not.toBeInTheDocument();
   });
 
-  it("shows the admin-only link for an admin", async () => {
-    vi.spyOn(client, "apiFetch").mockResolvedValue({ id: 1, username: "bob", role: "admin" });
+  it("shows the Alerts link for an analyst", async () => {
+    vi.spyOn(client, "apiFetch").mockResolvedValue({ id: 1, username: "bob", role: "analyst" });
     vi.spyOn(AuthContext, "useAuth").mockReturnValue({ token: "tok", login: vi.fn(), logout: vi.fn() });
 
     renderLayout();
 
-    expect(await screen.findByText(/audit logs/i)).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: /alerts/i })).toBeInTheDocument();
   });
 });

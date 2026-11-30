@@ -28,6 +28,22 @@ const sampleIndicator = {
 };
 
 describe("IndicatorDetailPage", () => {
+  it("shows a loading message while the indicator is being fetched", () => {
+    vi.spyOn(indicatorsApi, "getIndicator").mockReturnValue(new Promise(() => {}));
+    vi.spyOn(indicatorsApi, "getIndicatorRelationships").mockResolvedValue([]);
+    renderPage();
+
+    expect(screen.getByText(/loading/i)).toBeInTheDocument();
+  });
+
+  it("shows an error message when getIndicator rejects", async () => {
+    vi.spyOn(indicatorsApi, "getIndicator").mockRejectedValue(new Error("network error"));
+    vi.spyOn(indicatorsApi, "getIndicatorRelationships").mockResolvedValue([]);
+    renderPage();
+
+    expect(await screen.findByText(/network error/i)).toBeInTheDocument();
+  });
+
   it("renders every observation's source and verdict", async () => {
     vi.spyOn(indicatorsApi, "getIndicator").mockResolvedValue(sampleIndicator);
     vi.spyOn(indicatorsApi, "getIndicatorRelationships").mockResolvedValue([]);

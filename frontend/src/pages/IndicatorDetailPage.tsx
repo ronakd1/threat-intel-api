@@ -7,7 +7,7 @@ export function IndicatorDetailPage() {
   const { id } = useParams<{ id: string }>()
   const indicatorId = Number(id)
 
-  const { data: indicator, error } = useQuery({
+  const { data: indicator, error, isPending } = useQuery({
     queryKey: ["indicator", indicatorId],
     queryFn: () => getIndicator(indicatorId),
   })
@@ -20,17 +20,18 @@ export function IndicatorDetailPage() {
     return <p>{error instanceof Error ? error.message : "failed to load indicator"}</p>
   }
 
-  if (!indicator) {
-    return null
+  if (isPending || !indicator) {
+    return <p>Loading...</p>
   }
 
   return (
-    <div>
-      <p>{indicator.canonical_value}</p>
-      <p>{indicator.type}</p>
-      <p>Risk score: {indicator.risk_score}</p>
+    <div className="p-6">
+      <h1 className="text-xl font-semibold mb-4">{indicator.canonical_value}</h1>
+      <p className="mb-2">{indicator.type}</p>
+      <p className="mb-4">Risk score: {indicator.risk_score}</p>
 
-      <ul>
+      <h2 className="text-lg font-semibold mb-2">Observations</h2>
+      <ul className="mb-4">
         {indicator.observations.map((observation, i) => (
           <li key={i}>
             <span>{observation.source}</span> — <span>{observation.verdict}</span>
@@ -38,7 +39,12 @@ export function IndicatorDetailPage() {
         ))}
       </ul>
 
-      <RelationshipGraph indicatorId={indicatorId} relationships={relationships ?? []} />
+      <h2 className="text-lg font-semibold mb-2">Relationships</h2>
+      <RelationshipGraph
+        indicatorId={indicatorId}
+        indicatorLabel={`${indicator.type}: ${indicator.canonical_value}`}
+        relationships={relationships ?? []}
+      />
     </div>
   )
 }

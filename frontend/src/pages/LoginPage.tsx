@@ -14,23 +14,36 @@ export function LoginPage() {
     setError(null)
     try {
       await login(username, password)
-      navigate("/alerts")
+      navigate("/")
     } catch (err) {
       setError(err instanceof Error ? err.message : "login failed")
     }
   }
 
   return (
-    <form onSubmit={handleSubmit}>
-      <label htmlFor="username">Username</label>
-      <input id="username" value={username} onChange={(e) => setUsername(e.target.value)} />
+    <form onSubmit={handleSubmit} className="max-w-xs mx-auto mt-24 p-6 border rounded">
+      <h1 className="text-xl font-semibold mb-4">Log in</h1>
 
-      <label htmlFor="password">Password</label>
-      <input id="password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} />
+      <label htmlFor="username" className="block mb-1">Username</label>
+      <input
+        id="username"
+        className="block w-full border rounded px-2 py-1 mb-3"
+        value={username}
+        onChange={(e) => setUsername(e.target.value)}
+      />
 
-      <button type="submit">Log in</button>
+      <label htmlFor="password" className="block mb-1">Password</label>
+      <input
+        id="password"
+        type="password"
+        className="block w-full border rounded px-2 py-1 mb-3"
+        value={password}
+        onChange={(e) => setPassword(e.target.value)}
+      />
 
-      {error && <p>{error}</p>}
+      <button type="submit" className="border rounded px-3 py-1">Log in</button>
+
+      {error && <p className="text-red-600 mt-2">{error}</p>}
     </form>
   )
 }

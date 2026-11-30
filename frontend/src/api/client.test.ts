@@ -25,6 +25,12 @@ describe("apiFetch", () => {
     vi.stubGlobal("fetch", mockFetch);
 
     await expect(apiFetch("/alerts")).rejects.toThrow("insufficient role");
+    try {
+      await apiFetch("/alerts");
+      expect.unreachable();
+    } catch (err) {
+      expect((err as Error & { status?: number }).status).toBe(403);
+    }
   });
 
   it("clears the stored token and redirects to /login on a 401 (expired/invalid JWT)", async () => {
@@ -38,5 +44,18 @@ describe("apiFetch", () => {
 
     expect(localStorage.getItem("tip_token")).toBeNull();
     expect(window.location.href).toBe("/login");
+  });
+
+  it("does not clear the token or redirect when the 401 comes from /login itself", async () => {
+    localStorage.setItem("tip_token", "unrelated-token");
+    const mockFetch = vi.fn().mockResolvedValue({ ok: false, status: 401, json: async () => ({ detail: "incorrect username or password" }) });
+    vi.stubGlobal("fetch", mockFetch);
+    delete (window as any).location;
+    (window as any).location = { href: "" };
+
+    await expect(apiFetch("/login", { method: "POST" })).rejects.toThrow("incorrect username or password");
+
+    expect(localStorage.getItem("tip_token")).toBe("unrelated-token");
+    expect(window.location.href).toBe("");
   });
 });

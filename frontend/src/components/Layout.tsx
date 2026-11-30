@@ -15,14 +15,13 @@ export function Layout() {
 
   return (
     <div>
-      <nav>
-        <Link to="/alerts">Alerts</Link>
-        <Link to="/indicators">Indicators</Link>
-        <Link to="/sources">Sources</Link>
-        {data?.role === "admin" && <Link to="/audit-logs">Audit Logs</Link>}
-        <span>{data?.username}</span>
-        <span>{data?.role}</span>
-        <button onClick={handleLogout}>Logout</button>
+      <nav className="flex items-center gap-4 border-b px-6 py-3">
+        {data?.role !== "viewer" && <Link className="underline" to="/alerts">Alerts</Link>}
+        <Link className="underline" to="/indicators">Indicators</Link>
+        <Link className="underline" to="/sources">Sources</Link>
+        <span className="ml-auto">{data?.username}</span>
+        <span className="text-gray-500">{data?.role}</span>
+        <button className="border rounded px-2 py-1" onClick={handleLogout}>Logout</button>
       </nav>
       <Outlet />
     </div>
