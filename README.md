@@ -302,6 +302,10 @@ Return HTTP 202 for accepted work, 422 for validation errors, 401 for invalid cr
 
 Use a lightweight adapter or script to submit Sysmon/Wazuh events from a lab VM, or replay synthetic events. No enterprise license or proprietary endpoint agent is required.
 
+**Current status:** Sysmon for Linux (Microsoft's official port, not a Windows-only tool) is being installed directly on the development machine, with a small adapter script that reads its log output and submits matching events to `/events` using the `X-API-Key` ingestion credential. This replaces the hand-written synthetic event JSON used earlier in development with real system telemetry.
+
+**Planned, not yet built:** Wazuh integration. Wazuh would sit between Sysmon and this API as the actual log-shipping/normalization layer the architecture diagram shows, aggregating Sysmon's output (and other host telemetry) centrally before forwarding to `/events`, rather than a one-off script reading local logs directly. Standing up Wazuh requires its own manager/indexer/dashboard stack (an official Docker Compose quickstart exists) and is a larger, separate piece of work from getting Sysmon running.
+
 ```json
 {
   "source": "synthetic-lab",

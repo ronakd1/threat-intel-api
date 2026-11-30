@@ -9,3 +9,4 @@ __pycache__/
 *.db
 
 celerybeat-schedule*
+.sysmon_cursor
