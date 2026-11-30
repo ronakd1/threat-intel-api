@@ -1,5 +1,5 @@
 from sqlmodel import create_engine
-from models import User, Source, Indicator, Observation, SecurityEvent, Match, Alert, Relationship
+from models import User, Source, Indicator, Observation, SecurityEvent, Match, Alert, Relationship, AuditLog
 from sqlmodel import Session, select
 from config import DATABASE_URL
 from datetime import datetime, timezone
@@ -167,6 +167,16 @@ def update_alert_status(alert_id: int, status: str):
         session.refresh(alert)
         return alert
 
+def update_alert_assignee(alert_id: int, assigned_user_id: int | None):
+    with Session(engine) as session:
+        alert = session.get(Alert, alert_id)
+        alert.assigned_user_id = assigned_user_id
+        alert.updated_at = datetime.now(timezone.utc)
+        session.add(alert)
+        session.commit()
+        session.refresh(alert)
+        return alert
+
 def get_or_create_relationship(from_indicator_id: int, to_indicator_id: int, relation_type: str, evidence_observation_id: int):
     with Session(engine) as session:
         statement = select(Relationship).where(
@@ -198,6 +208,24 @@ def get_relationships_for_indicator(indicator_id: int):
         incoming = [("incoming", relationship, indicator) for relationship, indicator in session.exec(incoming_statement).all()]
 
         return outgoing + incoming
+
+def insert_audit_log(actor_id: int | None, action: str, resource_type: str, resource_id: int, details: dict | None = None):
+    with Session(engine) as session:
+        log = AuditLog(actor_id=actor_id, action=action, resource_type=resource_type, resource_id=resource_id, details=details)
+        session.add(log)
+        session.commit()
+        session.refresh(log)
+        return log
+
+def list_audit_logs(resource_type: str | None = None, resource_id: int | None = None, limit: int = 50, offset: int = 0):
+    with Session(engine) as session:
+        statement = select(AuditLog)
+        if resource_type:
+            statement = statement.where(AuditLog.resource_type == resource_type)
+        if resource_id is not None:
+            statement = statement.where(AuditLog.resource_id == resource_id)
+        statement = statement.order_by(AuditLog.occurred_at.desc()).offset(offset).limit(limit)
+        return session.exec(statement).all()
 
 def get_user_by_username(username:str):
     with Session(engine) as session:

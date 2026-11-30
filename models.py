@@ -90,3 +90,14 @@ class Relationship(SQLModel, table=True):
     relation_type: str
     evidence_observation_id: int = Field(foreign_key="observations.id")
 
+class AuditLog(SQLModel, table=True):
+    __tablename__ = "audit_logs"
+
+    id: int | None = Field(default=None, primary_key=True)
+    actor_id: int | None = Field(default=None, foreign_key="user.id")
+    action: str
+    resource_type: str
+    resource_id: int
+    occurred_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    details: dict | None = Field(default=None, sa_column=Column("metadata", JSONB))
+

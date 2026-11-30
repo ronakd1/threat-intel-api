@@ -1,5 +1,7 @@
 from datetime import datetime, timezone
-from database import insert_security_event, find_indicator, upsert_indicator, insert_match, create_alert, get_event_by_id, list_alerts, get_alert_by_id, update_alert_status, update_indicator_risk_score
+from sqlmodel import Session
+from database import insert_security_event, find_indicator, upsert_indicator, insert_match, create_alert, get_event_by_id, list_alerts, get_alert_by_id, update_alert_status, update_indicator_risk_score, update_alert_assignee, engine
+from models import User
 from main import process_security_event
 
 def test_insert_security_event_creates_when_missing(clean_db):
@@ -105,6 +107,24 @@ def test_update_alert_status_changes_status(clean_db):
     updated = update_alert_status(alert.id, status="resolved")
 
     assert updated.status == "resolved"
+
+def test_update_alert_assignee_changes_assignee(clean_db):
+    now = datetime.now(timezone.utc)
+    event = insert_security_event("synthetic", "evt-1", now, "network_connection", "lab-vm-01", {"destination_ip": "1.2.3.4"})
+    indicator = upsert_indicator("ipv4", "1.2.3.4", now)
+    match = insert_match(event.id, indicator.id, "destination_ip", risk_snapshot=100)
+    alert = create_alert(match.id, severity="Critical")
+
+    with Session(engine) as session:
+        user = User(username="assignee1", email="assignee1@example.com", hashed_password="x")
+        session.add(user)
+        session.commit()
+        session.refresh(user)
+        user_id = user.id
+
+    updated = update_alert_assignee(alert.id, assigned_user_id=user_id)
+
+    assert updated.assigned_user_id == user_id
 
 def test_process_security_event_creates_alert_when_destination_ip_matches_known_indicator(clean_db):
     now = datetime.now(timezone.utc)

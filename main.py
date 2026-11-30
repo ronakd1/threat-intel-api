@@ -4,7 +4,7 @@ from pydantic import BaseModel, Field
 import requests
 import secrets
 from datetime import datetime, timezone
-from database import get_user_by_username, engine, get_user_by_id, get_or_create_source, upsert_indicator, insert_observation, list_indicators, get_indicator_by_id, get_observations_for_indicator, get_observations_with_source_reliability, update_indicator_risk_score, insert_security_event, find_indicator, insert_match, create_alert, get_event_by_id, list_alerts, get_alert_by_id, update_alert_status, get_or_create_relationship, get_relationships_for_indicator
+from database import get_user_by_username, engine, get_user_by_id, get_or_create_source, upsert_indicator, insert_observation, list_indicators, get_indicator_by_id, get_observations_for_indicator, get_observations_with_source_reliability, update_indicator_risk_score, insert_security_event, find_indicator, insert_match, create_alert, get_event_by_id, list_alerts, get_alert_by_id, update_alert_status, update_alert_assignee, get_or_create_relationship, get_relationships_for_indicator, insert_audit_log, list_audit_logs
 from normalization import normalize_ip, normalize_domain, normalize_url
 from scoring import score_observations, severity_for_score
 
@@ -91,7 +91,17 @@ class AlertOut(BaseModel):
     updated_at: datetime
 
 class AlertUpdate(BaseModel):
-    status: str
+    status: str | None = None
+    assigned_user_id: int | None = None
+
+class AuditLogOut(BaseModel):
+    id: int
+    actor_id: int | None
+    action: str
+    resource_type: str
+    resource_id: int
+    occurred_at: datetime
+    details: dict | None
 
 bearer_scheme = HTTPBearer()
 def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme)):
@@ -423,6 +433,22 @@ def process_security_event(source: str, external_event_id: str, occurred_at, eve
 
     return event
 
+def change_alert_status(alert_id: int, new_status: str, actor_id: int | None):
+    alert = get_alert_by_id(alert_id)
+    old_status = alert.status
+
+    updated = update_alert_status(alert_id, status=new_status)
+    insert_audit_log(actor_id, "alert.status_changed", "alert", alert_id, details={"from": old_status, "to": new_status})
+    return updated
+
+def assign_alert(alert_id: int, assigned_user_id: int | None, actor_id: int | None):
+    alert = get_alert_by_id(alert_id)
+    old_assignee = alert.assigned_user_id
+
+    updated = update_alert_assignee(alert_id, assigned_user_id=assigned_user_id)
+    insert_audit_log(actor_id, "alert.reassigned", "alert", alert_id, details={"from": old_assignee, "to": assigned_user_id})
+    return updated
+
 @app.get("/")
 def home():
     return {"message" : "threat inteligence platform is running"}
@@ -538,7 +564,25 @@ def patch_alert(alert_id: int, update: AlertUpdate, current_user = Depends(requi
     alert = get_alert_by_id(alert_id)
     if not alert:
         raise HTTPException(status_code=404, detail="alert not found")
-    return update_alert_status(alert_id, status=update.status)
+
+    if update.status is not None:
+        alert = change_alert_status(alert_id, update.status, actor_id=current_user.id)
+    if update.assigned_user_id is not None:
+        alert = assign_alert(alert_id, update.assigned_user_id, actor_id=current_user.id)
+
+    return alert
+
+@app.get("/alerts/{alert_id}/audit-log", response_model=list[AuditLogOut])
+def get_alert_audit_log(alert_id: int, current_user = Depends(require_role("analyst"))):
+    alert = get_alert_by_id(alert_id)
+    if not alert:
+        raise HTTPException(status_code=404, detail="alert not found")
+    return list_audit_logs(resource_type="alert", resource_id=alert_id)
+
+@app.get("/audit-logs", response_model=list[AuditLogOut])
+def search_audit_logs(resource_type: str | None = None, limit: int = 50, offset: int = 0, current_user = Depends(require_role("admin"))):
+    limit = min(limit, 100)
+    return list_audit_logs(resource_type=resource_type, limit=limit, offset=offset)
 
 @app.post("/register", status_code=201)
 def register(user: UserRegister):

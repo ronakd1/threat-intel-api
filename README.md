@@ -188,6 +188,24 @@ erDiagram
 
 Use UTC timestamps. Track observation time separately from ingestion time. Persist historical evidence independently of mutable indicator scores. Add indexes for lookup keys, time-range queries, alert status and foreign keys as needed. Enforce deduplication in the database, not just Python.
 
+### Audit logs
+
+The `audit_logs` table is an append-only record of who changed what, and when. It answers questions such as "who marked this alert as a false positive?" or "when was this alert reassigned, and from whom?" without relying on application logs or the current state of a row.
+
+- **Accountability.** Each entry records the acting user (`actor_id`), so analyst decisions on alerts can be traced to a person. `actor_id` is nullable for changes made by the system, such as scheduled tasks.
+- **History.** Alerts and other resources only store their current state. The audit log keeps the before and after values in `metadata` (for example `{"from": "open", "to": "resolved"}`), so the full sequence of changes can be reconstructed.
+- **Investigation and review.** During incident review, or when checking a disputed triage decision, entries can be filtered by `resource_type` and `resource_id` to show one alert's history, newest first.
+- **Security.** Unexpected or unauthorized changes to sensitive resources leave a trace (see section 11).
+
+Entries are never updated, deduplicated or deleted by the application. Two identical changes produce two rows. Audit logs are separate from operational logging: application logs are for debugging and may be rotated or discarded, while audit logs are durable records stored in PostgreSQL.
+
+Currently recorded actions:
+
+| Action | Resource | Metadata |
+|---|---|---|
+| `alert.status_changed` | alert | previous and new status |
+| `alert.reassigned` | alert | previous and new assignee user id |
+
 ### Normalization rules
 
 - IP: parse with `ipaddress`; canonicalize IPv6 and keep address families explicit. Exclude non-global addresses from public reputation lookups by default.

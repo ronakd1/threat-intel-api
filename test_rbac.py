@@ -54,3 +54,18 @@ def test_admin_can_access_analyst_level_routes(clean_db):
     r = client.get("/alerts", headers=headers)
 
     assert r.status_code == 200
+
+def test_analyst_can_view_system_wide_audit_logs_is_forbidden(clean_db):
+    headers = register_and_login("rbac_analyst2")
+
+    r = client.get("/audit-logs", headers=headers)
+
+    assert r.status_code == 403
+
+def test_admin_can_view_system_wide_audit_logs(clean_db):
+    headers = register_and_login("rbac_admin2")
+    set_role("rbac_admin2", "admin")
+
+    r = client.get("/audit-logs", headers=headers)
+
+    assert r.status_code == 200
