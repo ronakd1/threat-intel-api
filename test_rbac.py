@@ -69,3 +69,12 @@ def test_admin_can_view_system_wide_audit_logs(clean_db):
     r = client.get("/audit-logs", headers=headers)
 
     assert r.status_code == 200
+
+def test_auth_me_returns_current_user(clean_db):
+    headers = register_and_login("me_test_user")
+    r = client.get("/auth/me", headers=headers)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["username"] == "me_test_user"
+    assert body["role"] == "analyst"
+    assert "hashed_password" not in body

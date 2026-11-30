@@ -112,6 +112,11 @@ class AuditLogOut(BaseModel):
     occurred_at: datetime
     details: dict | None
 
+class UserOut(BaseModel):
+    id: int
+    username: str
+    role: str
+
 bearer_scheme = HTTPBearer()
 def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme)):
     token = credentials.credentials
@@ -630,3 +635,7 @@ def login(user: UserLogin):
         "access_token": access_token,
         "token_type": "bearer"
     }
+
+@app.get("/auth/me", response_model=UserOut)
+def get_me(current_user = Depends(get_current_user)):
+    return current_user
