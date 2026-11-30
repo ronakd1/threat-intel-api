@@ -24,6 +24,15 @@ def list_sources():
         statement = select(Source)
         return session.exec(statement).all()
 
+def update_source_last_success(source_id: int):
+    with Session(engine) as session:
+        source = session.get(Source, source_id)
+        source.last_success_at = datetime.now(timezone.utc)
+        session.add(source)
+        session.commit()
+        session.refresh(source)
+        return source
+
 def upsert_indicator(type: str, canonical_value: str, now):
     with Session(engine) as session:
         statement = select(Indicator).where(Indicator.type == type, Indicator.canonical_value == canonical_value)

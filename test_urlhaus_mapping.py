@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 from datetime import datetime, timezone
 from main import map_urlhaus_observation, persist_urlhaus_observation, ingest_urlhaus_urls
-from database import get_relationships_for_indicator
+from database import get_relationships_for_indicator, get_or_create_source
 
 FIXTURE = json.loads(Path("fixtures/urlhaus_recent.json").read_text())
 DOMAIN_URL = FIXTURE["urls"][0]
@@ -72,3 +72,8 @@ def test_persist_urlhaus_observation_links_domain_hosted_url_to_domain_type(clea
     direction, relationship, related_indicator = results[0]
     assert related_indicator.type == "domain"
     assert related_indicator.canonical_value == "malicious-payload-host.test"
+
+def test_ingest_urlhaus_urls_updates_source_last_success(clean_db):
+    ingest_urlhaus_urls([DOMAIN_URL])
+    source = get_or_create_source("urlhaus")
+    assert source.last_success_at is not None

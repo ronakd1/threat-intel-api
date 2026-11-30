@@ -4,7 +4,7 @@ from pydantic import BaseModel, Field
 import requests
 import secrets
 from datetime import datetime, timezone
-from database import get_user_by_username, engine, get_user_by_id, get_or_create_source, upsert_indicator, insert_observation, list_indicators, get_indicator_by_id, get_observations_for_indicator, get_observations_with_source_reliability, update_indicator_risk_score, insert_security_event, find_indicator, insert_match, create_alert, get_event_by_id, list_alerts, get_alert_by_id, update_alert_status, update_alert_assignee, get_or_create_relationship, get_relationships_for_indicator, insert_audit_log, list_audit_logs, list_sources
+from database import get_user_by_username, engine, get_user_by_id, get_or_create_source, upsert_indicator, insert_observation, list_indicators, get_indicator_by_id, get_observations_for_indicator, get_observations_with_source_reliability, update_indicator_risk_score, insert_security_event, find_indicator, insert_match, create_alert, get_event_by_id, list_alerts, get_alert_by_id, update_alert_status, update_alert_assignee, get_or_create_relationship, get_relationships_for_indicator, insert_audit_log, list_audit_logs, list_sources, update_source_last_success
 from normalization import normalize_ip, normalize_domain, normalize_url
 from scoring import score_observations, severity_for_score
 
@@ -331,6 +331,9 @@ def ingest_threatfox_iocs(iocs: list[dict]):
         except ValueError:
             skipped += 1
 
+    source = get_or_create_source("threatfox")
+    update_source_last_success(source.id)
+
     return {"fetched": len(iocs), "persisted": persisted, "skipped": skipped}
 
 def fetch_urlhaus_urls(limit: int = 100):
@@ -415,6 +418,9 @@ def ingest_urlhaus_urls(entries: list[dict]):
             persisted += 1
         except ValueError:
             skipped += 1
+
+    source = get_or_create_source("urlhaus")
+    update_source_last_success(source.id)
 
     return {"fetched": len(entries), "persisted": persisted, "skipped": skipped}
 
