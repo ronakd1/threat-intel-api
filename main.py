@@ -14,9 +14,18 @@ from models import User
 from sqlmodel import Session, select
 import json
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from fastapi.middleware.cors import CORSMiddleware
 from config import CLIENT_API_KEY, ABUSEIPDB_API_KEY, ABUSEIPDB_URL, THREATFOX_API_KEY, THREATFOX_URL, URLHAUS_API_KEY, URLHAUS_URL
 
 app = FastAPI()
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 class IPRequest(BaseModel):
     ip: str
