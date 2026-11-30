@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from database import get_or_create_source, upsert_indicator, insert_observation, list_indicators, get_indicator_by_id, get_observations_for_indicator, get_observations_with_source_reliability, update_indicator_risk_score
+from database import get_or_create_source, upsert_indicator, insert_observation, list_indicators, get_indicator_by_id, get_observations_for_indicator, get_observations_with_source_reliability, update_indicator_risk_score, list_sources
 
 def test_get_or_create_source_creates_when_missing(clean_db):
     source = get_or_create_source("abuseipdb")
@@ -112,3 +112,10 @@ def test_update_indicator_risk_score_writes_score(clean_db):
 
     assert updated.risk_score == 75
     assert updated.score_version == 1
+
+def test_list_sources_returns_all_sources(clean_db):
+    get_or_create_source("abuseipdb")
+    get_or_create_source("threatfox")
+    results = list_sources()
+    assert len(results) == 2
+    assert {s.name for s in results} == {"abuseipdb", "threatfox"}

@@ -70,6 +70,12 @@ def test_admin_can_view_system_wide_audit_logs(clean_db):
 
     assert r.status_code == 200
 
+def test_viewer_can_list_sources(clean_db):
+    headers = register_and_login("source_viewer")
+    set_role("source_viewer", "viewer")
+    r = client.get("/sources", headers=headers)
+    assert r.status_code == 200
+
 def test_auth_me_returns_current_user(clean_db):
     headers = register_and_login("me_test_user")
     r = client.get("/auth/me", headers=headers)

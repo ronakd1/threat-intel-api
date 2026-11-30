@@ -19,6 +19,11 @@ def get_or_create_source(name: str):
         session.refresh(source)
         return source
 
+def list_sources():
+    with Session(engine) as session:
+        statement = select(Source)
+        return session.exec(statement).all()
+
 def upsert_indicator(type: str, canonical_value: str, now):
     with Session(engine) as session:
         statement = select(Indicator).where(Indicator.type == type, Indicator.canonical_value == canonical_value)

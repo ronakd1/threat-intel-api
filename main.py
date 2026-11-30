@@ -4,7 +4,7 @@ from pydantic import BaseModel, Field
 import requests
 import secrets
 from datetime import datetime, timezone
-from database import get_user_by_username, engine, get_user_by_id, get_or_create_source, upsert_indicator, insert_observation, list_indicators, get_indicator_by_id, get_observations_for_indicator, get_observations_with_source_reliability, update_indicator_risk_score, insert_security_event, find_indicator, insert_match, create_alert, get_event_by_id, list_alerts, get_alert_by_id, update_alert_status, update_alert_assignee, get_or_create_relationship, get_relationships_for_indicator, insert_audit_log, list_audit_logs
+from database import get_user_by_username, engine, get_user_by_id, get_or_create_source, upsert_indicator, insert_observation, list_indicators, get_indicator_by_id, get_observations_for_indicator, get_observations_with_source_reliability, update_indicator_risk_score, insert_security_event, find_indicator, insert_match, create_alert, get_event_by_id, list_alerts, get_alert_by_id, update_alert_status, update_alert_assignee, get_or_create_relationship, get_relationships_for_indicator, insert_audit_log, list_audit_logs, list_sources
 from normalization import normalize_ip, normalize_domain, normalize_url
 from scoring import score_observations, severity_for_score
 
@@ -116,6 +116,13 @@ class UserOut(BaseModel):
     id: int
     username: str
     role: str
+
+class SourceOut(BaseModel):
+    id: int
+    name: str
+    enabled: bool
+    reliability_weight: float
+    last_success_at: datetime | None
 
 bearer_scheme = HTTPBearer()
 def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme)):
@@ -507,6 +514,10 @@ def get_ip_intel(ip : str, current_user = Depends(require_role("analyst"))):
 def search_indicators(type: str | None = None, limit: int = 50, offset: int = 0, current_user = Depends(require_role("viewer"))):
     limit = min(limit, 100)
     return list_indicators(type=type, limit=limit, offset=offset)
+
+@app.get("/sources", response_model=list[SourceOut])
+def get_sources(current_user = Depends(require_role("viewer"))):
+    return list_sources()
 
 @app.get("/indicators/{indicator_id}", response_model=IndicatorDetailOut)
 def get_indicator_detail(indicator_id: int, current_user = Depends(require_role("viewer"))):
