@@ -1,6 +1,7 @@
 import { useParams } from "react-router-dom"
 import { useQuery } from "@tanstack/react-query"
 import { getIndicator, getIndicatorRelationships } from "../api/indicators"
+import { RelationshipGraph } from "../components/RelationshipGraph"
 
 export function IndicatorDetailPage() {
   const { id } = useParams<{ id: string }>()
@@ -37,7 +38,7 @@ export function IndicatorDetailPage() {
         ))}
       </ul>
 
-      <div data-testid="graph-placeholder">{relationships?.length ?? 0} relationships</div>
+      <RelationshipGraph indicatorId={indicatorId} relationships={relationships ?? []} />
     </div>
   )
 }
