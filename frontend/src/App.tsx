@@ -1,6 +1,7 @@
 import { Routes, Route } from "react-router-dom"
 import { LoginPage } from "./pages/LoginPage"
 import { AlertsPage } from "./pages/AlertsPage"
+import { AlertDetailPage } from "./pages/AlertDetailPage"
 import { ProtectedRoute } from "./auth/ProtectedRoute"
 import { Layout } from "./components/Layout"
 
@@ -16,6 +17,7 @@ function App() {
         }
       >
         <Route path="/alerts" element={<AlertsPage />} />
+        <Route path="/alerts/:id" element={<AlertDetailPage />} />
       </Route>
     </Routes>
   )
