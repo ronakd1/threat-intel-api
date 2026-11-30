@@ -4,7 +4,7 @@ from pydantic import BaseModel, Field
 import requests
 import secrets
 from datetime import datetime, timezone
-from database import get_user_by_username, engine, get_user_by_id, get_or_create_source, upsert_indicator, insert_observation, list_indicators, get_indicator_by_id, get_observations_for_indicator, get_observations_with_source_reliability, update_indicator_risk_score, insert_security_event, find_indicator, insert_match, create_alert, get_event_by_id, list_alerts, get_alert_by_id, update_alert_status, update_alert_assignee, get_or_create_relationship, get_relationships_for_indicator, insert_audit_log, list_audit_logs, list_sources, update_source_last_success
+from database import get_user_by_username, engine, get_user_by_id, get_or_create_source, upsert_indicator, insert_observation, list_indicators, get_indicator_by_id, get_observations_for_indicator, get_observations_with_source_reliability, update_indicator_risk_score, insert_security_event, find_indicator, insert_match, create_alert, get_event_by_id, list_alerts, get_alert_by_id, update_alert_status, update_alert_assignee, get_or_create_relationship, get_relationships_for_indicator, insert_audit_log, list_audit_logs, list_sources, update_source_last_success, get_match_by_id
 from normalization import normalize_ip, normalize_domain, normalize_url
 from scoring import score_observations, severity_for_score
 
@@ -116,6 +116,17 @@ class UserOut(BaseModel):
     id: int
     username: str
     role: str
+
+class AlertDetailOut(BaseModel):
+    id: int
+    match_id: int
+    event_id: int
+    indicator_id: int
+    severity: str
+    status: str
+    assigned_user_id: int | None
+    created_at: datetime
+    updated_at: datetime
 
 class SourceOut(BaseModel):
     id: int
@@ -589,6 +600,25 @@ def get_event(event_id: int, current_user = Depends(require_role("analyst"))):
 def search_alerts(status: str | None = None, limit: int = 50, offset: int = 0, current_user = Depends(require_role("analyst"))):
     limit = min(limit, 100)
     return list_alerts(status=status, limit=limit, offset=offset)
+
+@app.get("/alerts/{alert_id}", response_model=AlertDetailOut)
+def get_alert_detail(alert_id: int, current_user = Depends(require_role("analyst"))):
+    alert = get_alert_by_id(alert_id)
+    if not alert:
+        raise HTTPException(status_code=404, detail="alert not found")
+
+    match = get_match_by_id(alert.match_id)
+    return AlertDetailOut(
+        id=alert.id,
+        match_id=alert.match_id,
+        event_id=match.event_id,
+        indicator_id=match.indicator_id,
+        severity=alert.severity,
+        status=alert.status,
+        assigned_user_id=alert.assigned_user_id,
+        created_at=alert.created_at,
+        updated_at=alert.updated_at,
+    )
 
 @app.patch("/alerts/{alert_id}", response_model=AlertOut)
 def patch_alert(alert_id: int, update: AlertUpdate, current_user = Depends(require_role("analyst"))):

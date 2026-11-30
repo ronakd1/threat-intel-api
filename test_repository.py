@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from database import get_or_create_source, upsert_indicator, insert_observation, list_indicators, get_indicator_by_id, get_observations_for_indicator, get_observations_with_source_reliability, update_indicator_risk_score, list_sources, update_source_last_success
+from database import get_or_create_source, upsert_indicator, insert_observation, list_indicators, get_indicator_by_id, get_observations_for_indicator, get_observations_with_source_reliability, update_indicator_risk_score, list_sources, update_source_last_success, insert_security_event, insert_match, get_match_by_id
 
 def test_get_or_create_source_creates_when_missing(clean_db):
     source = get_or_create_source("abuseipdb")
@@ -125,3 +125,13 @@ def test_update_source_last_success_sets_timestamp(clean_db):
     assert source.last_success_at is None
     updated = update_source_last_success(source.id)
     assert updated.last_success_at is not None
+
+def test_get_match_by_id_returns_the_match(clean_db):
+    now = datetime.now(timezone.utc)
+    event = insert_security_event("synthetic", "evt-1", now, "network_connection", "lab-vm-01", {"destination_ip": "1.2.3.4"})
+    indicator = upsert_indicator("ipv4", "1.2.3.4", now)
+    match = insert_match(event.id, indicator.id, "destination_ip", risk_snapshot=100)
+    found = get_match_by_id(match.id)
+    assert found.id == match.id
+    assert found.event_id == event.id
+    assert found.indicator_id == indicator.id

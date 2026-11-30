@@ -171,6 +171,10 @@ def get_alert_by_id(alert_id: int):
     with Session(engine) as session:
         return session.get(Alert, alert_id)
 
+def get_match_by_id(match_id: int):
+    with Session(engine) as session:
+        return session.get(Match, match_id)
+
 def update_alert_status(alert_id: int, status: str):
     with Session(engine) as session:
         alert = session.get(Alert, alert_id)

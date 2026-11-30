@@ -1,8 +1,9 @@
+from datetime import datetime, timezone
 from fastapi.testclient import TestClient
 from sqlmodel import Session, select
-from database import engine, get_user_by_username
+from database import engine, get_user_by_username, upsert_indicator, update_indicator_risk_score, list_alerts
 from models import User
-from main import app
+from main import app, process_security_event
 
 client = TestClient(app)
 
@@ -75,6 +76,20 @@ def test_viewer_can_list_sources(clean_db):
     set_role("source_viewer", "viewer")
     r = client.get("/sources", headers=headers)
     assert r.status_code == 200
+
+def test_get_alert_detail_includes_event_and_indicator_ids(clean_db):
+    now = datetime.now(timezone.utc)
+    indicator = upsert_indicator("ipv4", "1.2.3.4", now)
+    update_indicator_risk_score(indicator.id, risk_score=100, score_version=1)
+    process_security_event("synthetic", "evt-1", now, "network_connection", "lab-vm-01", {"destination_ip": "1.2.3.4"})
+    alert_id = list_alerts()[0].id
+
+    headers = register_and_login("alert_detail_viewer")
+    r = client.get(f"/alerts/{alert_id}", headers=headers)
+    assert r.status_code == 200
+    body = r.json()
+    assert "event_id" in body
+    assert "indicator_id" in body
 
 def test_auth_me_returns_current_user(clean_db):
     headers = register_and_login("me_test_user")
