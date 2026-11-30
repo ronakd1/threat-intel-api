@@ -1,6 +1,7 @@
 import { Routes, Route } from "react-router-dom"
 import { LoginPage } from "./pages/LoginPage"
 import { ProtectedRoute } from "./auth/ProtectedRoute"
+import { Layout } from "./components/Layout"
 
 function App() {
   return (
@@ -10,7 +11,9 @@ function App() {
         path="/*"
         element={
           <ProtectedRoute>
-            <div>placeholder for the rest of the app</div>
+            <Layout>
+              <div>placeholder for the rest of the app</div>
+            </Layout>
           </ProtectedRoute>
         }
       />
