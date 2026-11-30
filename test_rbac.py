@@ -91,6 +91,18 @@ def test_get_alert_detail_includes_event_and_indicator_ids(clean_db):
     assert "event_id" in body
     assert "indicator_id" in body
 
+def test_viewer_cannot_list_users(clean_db):
+    headers = register_and_login("user_list_viewer")
+    set_role("user_list_viewer", "viewer")
+    r = client.get("/users", headers=headers)
+    assert r.status_code == 403
+
+def test_analyst_can_list_users(clean_db):
+    headers = register_and_login("user_list_analyst")
+    r = client.get("/users", headers=headers)
+    assert r.status_code == 200
+    assert any(u["username"] == "user_list_analyst" for u in r.json())
+
 def test_auth_me_returns_current_user(clean_db):
     headers = register_and_login("me_test_user")
     r = client.get("/auth/me", headers=headers)

@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from database import get_or_create_source, upsert_indicator, insert_observation, list_indicators, get_indicator_by_id, get_observations_for_indicator, get_observations_with_source_reliability, update_indicator_risk_score, list_sources, update_source_last_success, insert_security_event, insert_match, get_match_by_id
+from database import get_or_create_source, upsert_indicator, insert_observation, list_indicators, get_indicator_by_id, get_observations_for_indicator, get_observations_with_source_reliability, update_indicator_risk_score, list_sources, update_source_last_success, insert_security_event, insert_match, get_match_by_id, list_users
 
 def test_get_or_create_source_creates_when_missing(clean_db):
     source = get_or_create_source("abuseipdb")
@@ -135,3 +135,14 @@ def test_get_match_by_id_returns_the_match(clean_db):
     assert found.id == match.id
     assert found.event_id == event.id
     assert found.indicator_id == indicator.id
+
+def test_list_users_returns_all_users(clean_db):
+    from sqlmodel import Session
+    from database import engine
+    from models import User
+    with Session(engine) as session:
+        session.add(User(username="u1", email="u1@example.com", hashed_password="x"))
+        session.add(User(username="u2", email="u2@example.com", hashed_password="x"))
+        session.commit()
+    results = list_users()
+    assert {"u1", "u2"} <= {u.username for u in results}

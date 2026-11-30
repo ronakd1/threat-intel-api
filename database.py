@@ -256,3 +256,8 @@ def get_user_by_id(user_id: int):
         statement = select(User).where(User.id == user_id)
         user = session.exec(statement).first()
         return user
+
+def list_users():
+    with Session(engine) as session:
+        statement = select(User)
+        return session.exec(statement).all()
