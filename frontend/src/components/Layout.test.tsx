@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Layout } from "./Layout";
 import * as client from "../api/client";
@@ -11,9 +11,11 @@ function renderLayout() {
   return render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter>
-        <Layout>
-          <div>content</div>
-        </Layout>
+        <Routes>
+          <Route element={<Layout />}>
+            <Route path="/" element={<div>content</div>} />
+          </Route>
+        </Routes>
       </MemoryRouter>
     </QueryClientProvider>
   );

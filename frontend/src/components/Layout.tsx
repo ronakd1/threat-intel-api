@@ -1,10 +1,9 @@
-import type { ReactNode } from "react"
-import { Link, useNavigate } from "react-router-dom"
+import { Link, Outlet, useNavigate } from "react-router-dom"
 import { useQuery } from "@tanstack/react-query"
 import { getMe } from "../api/auth"
 import { useAuth } from "../auth/AuthContext"
 
-export function Layout({ children }: { children: ReactNode }) {
+export function Layout() {
   const { logout } = useAuth()
   const navigate = useNavigate()
   const { data } = useQuery({ queryKey: ["me"], queryFn: getMe })
@@ -25,7 +24,7 @@ export function Layout({ children }: { children: ReactNode }) {
         <span>{data?.role}</span>
         <button onClick={handleLogout}>Logout</button>
       </nav>
-      {children}
+      <Outlet />
     </div>
   )
 }

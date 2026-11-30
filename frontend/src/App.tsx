@@ -1,5 +1,6 @@
 import { Routes, Route } from "react-router-dom"
 import { LoginPage } from "./pages/LoginPage"
+import { AlertsPage } from "./pages/AlertsPage"
 import { ProtectedRoute } from "./auth/ProtectedRoute"
 import { Layout } from "./components/Layout"
 
@@ -8,15 +9,14 @@ function App() {
     <Routes>
       <Route path="/login" element={<LoginPage />} />
       <Route
-        path="/*"
         element={
           <ProtectedRoute>
-            <Layout>
-              <div>placeholder for the rest of the app</div>
-            </Layout>
+            <Layout />
           </ProtectedRoute>
         }
-      />
+      >
+        <Route path="/alerts" element={<AlertsPage />} />
+      </Route>
     </Routes>
   )
 }
