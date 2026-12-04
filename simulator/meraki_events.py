@@ -36,6 +36,11 @@ TLS_MESSAGES = [
 def _eligible_devices(devices: list[dict]) -> list[dict]:
     return [d for d in devices if d["device_type"] in ("workstation", "server")]
 
+# injectors need a device whose primary_identity_id is guaranteed non-None so group_by:
+# identity_id correlation actually resolves — only workstations get one (Task 2), servers don't
+def _identity_bearing_devices(devices: list[dict]) -> list[dict]:
+    return [d for d in devices if d["device_type"] == "workstation"]
+
 def _build_ids_alert_event(rng: random.Random, time, device: dict) -> dict:
     message, signature, classification = rng.choice(IDS_MESSAGES)
     return {
@@ -121,7 +126,7 @@ def generate_benign_meraki_events(seed: int, identities: list[dict], devices: li
 
 def inject_ids_alert_burst_scenario(events: list[dict], seed: int, identities: list[dict], devices: list[dict], at_index: int) -> list[dict]:
     rng = random.Random(seed)
-    device = rng.choice(_eligible_devices(devices))
+    device = rng.choice(_identity_bearing_devices(devices))
 
     current_time = datetime.fromisoformat(events[at_index]["ts"]) + timedelta(seconds=5)
 
@@ -136,7 +141,7 @@ def inject_ids_alert_burst_scenario(events: list[dict], seed: int, identities: l
 
 def inject_malicious_file_then_alert_scenario(events: list[dict], seed: int, identities: list[dict], devices: list[dict], at_index: int) -> list[dict]:
     rng = random.Random(seed)
-    device = rng.choice(_eligible_devices(devices))
+    device = rng.choice(_identity_bearing_devices(devices))
 
     current_time = datetime.fromisoformat(events[at_index]["ts"]) + timedelta(seconds=5)
 
