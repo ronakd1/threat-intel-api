@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { InvestigatePage } from "./InvestigatePage"
 import * as incidentsApi from "../api/incidents"
 import * as usersApi from "../api/users"
+import * as eventsApi from "../api/events"
 
 function renderPage() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -38,6 +39,7 @@ function mockDefaults() {
   vi.spyOn(incidentsApi, "listUnlinkedFindings").mockResolvedValue([unlinkedFinding])
   vi.spyOn(incidentsApi, "getIncident").mockResolvedValue({ incident: openIncident, findings: linkedFindings })
   vi.spyOn(usersApi, "listUsers").mockResolvedValue(sampleUsers)
+  vi.spyOn(eventsApi, "listEvents").mockResolvedValue([])
 }
 
 describe("InvestigatePage", () => {
@@ -65,7 +67,7 @@ describe("InvestigatePage", () => {
     renderPage()
 
     fireEvent.click(await screen.findByText(/successful logon following a failed-logon burst/i))
-    fireEvent.click(await screen.findByText(/close incident/i))
+    fireEvent.click(await screen.findByText(/resolve incident/i))
 
     await waitFor(() => expect(updateSpy).toHaveBeenCalledWith(1, { status: "resolved" }))
   })
@@ -88,7 +90,7 @@ describe("InvestigatePage", () => {
     renderPage()
 
     fireEvent.click(await screen.findByText(/successful logon following a failed-logon burst/i))
-    fireEvent.click(await screen.findByText(/close incident/i))
+    fireEvent.click(await screen.findByText(/resolve incident/i))
 
     expect(await screen.findByText(/insufficient role/i)).toBeInTheDocument()
   })

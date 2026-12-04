@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -25,6 +25,10 @@ function fullPage(offset: number) {
   return Array.from({ length: 50 }, (_, i) => ({ ...sampleIndicator, id: offset + i + 1 }));
 }
 
+beforeEach(() => {
+  vi.spyOn(indicatorsApi, "getIndicator").mockResolvedValue({ ...sampleIndicator, observations: [] });
+});
+
 describe("IndicatorsPage", () => {
   it("shows a loading message while indicators are being fetched", () => {
     vi.spyOn(indicatorsApi, "listIndicators").mockReturnValue(new Promise(() => {}));
@@ -44,39 +48,46 @@ describe("IndicatorsPage", () => {
     vi.spyOn(indicatorsApi, "listIndicators").mockResolvedValue([sampleIndicator]);
     renderPage();
 
-    expect(await screen.findByText("1.2.3.4")).toBeInTheDocument();
+    expect((await screen.findAllByText("1.2.3.4")).length).toBeGreaterThan(0);
     expect(screen.getByText("ipv4")).toBeInTheDocument();
-    expect(screen.getByText("80")).toBeInTheDocument();
+    expect((await screen.findAllByText("80")).length).toBeGreaterThan(0);
   });
 
   it("labels each column so the analyst can tell what a row's values mean", async () => {
     vi.spyOn(indicatorsApi, "listIndicators").mockResolvedValue([sampleIndicator]);
     renderPage();
-    await screen.findByText("1.2.3.4");
+    await screen.findAllByText("1.2.3.4");
 
-    expect(screen.getByRole("columnheader", { name: /value/i })).toBeInTheDocument();
-    expect(screen.getByRole("columnheader", { name: /type/i })).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: /indicator/i })).toBeInTheDocument();
     expect(screen.getByRole("columnheader", { name: /risk/i })).toBeInTheDocument();
   });
 
-  it("offers ipv4 as a type filter option, matching the backend's real indicator type", async () => {
+  it("offers an IP address pill that filters on the backend's real ipv4 type", async () => {
     vi.spyOn(indicatorsApi, "listIndicators").mockResolvedValue([sampleIndicator]);
     renderPage();
 
-    await screen.findByText("1.2.3.4");
-    expect(screen.getByRole("option", { name: /ipv4/i })).toHaveValue("ipv4");
+    await screen.findAllByText("1.2.3.4");
+    expect(screen.getByRole("button", { name: "IP address" })).toBeInTheDocument();
   });
 
-  it("re-queries with the selected type when the type filter changes", async () => {
+  it("re-queries with the selected type when a type pill is clicked", async () => {
     const listSpy = vi.spyOn(indicatorsApi, "listIndicators").mockResolvedValue([sampleIndicator]);
     renderPage();
 
-    await screen.findByText("1.2.3.4");
-    fireEvent.change(screen.getByLabelText(/type/i), { target: { value: "domain" } });
+    await screen.findAllByText("1.2.3.4");
+    fireEvent.click(screen.getByRole("button", { name: "Domain" }));
 
     await waitFor(() => {
-      expect(listSpy).toHaveBeenCalledWith("domain", 0);
+      expect(listSpy).toHaveBeenCalledWith("domain", 0, undefined);
     });
+  });
+
+  it("selects the first result by default and shows its detail panel", async () => {
+    vi.spyOn(indicatorsApi, "listIndicators").mockResolvedValue([sampleIndicator]);
+    renderPage();
+
+    await screen.findAllByText("1.2.3.4");
+    expect(await screen.findByText("INDICATOR DETAILS")).toBeInTheDocument();
   });
 
   it("pages forward with Next and back with Previous", async () => {
@@ -87,13 +98,14 @@ describe("IndicatorsPage", () => {
     fireEvent.click(screen.getByRole("button", { name: /next/i }));
 
     await waitFor(() => {
-      expect(listSpy).toHaveBeenCalledWith(undefined, 50);
+      expect(listSpy).toHaveBeenCalledWith(undefined, 50, undefined);
     });
+    await screen.findByRole("button", { name: /previous/i });
 
     fireEvent.click(screen.getByRole("button", { name: /previous/i }));
 
     await waitFor(() => {
-      expect(listSpy).toHaveBeenCalledWith(undefined, 0);
+      expect(listSpy).toHaveBeenCalledWith(undefined, 0, undefined);
     });
   });
 });

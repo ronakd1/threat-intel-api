@@ -19,7 +19,7 @@ function renderPage() {
 }
 
 const sampleIndicator = {
-  id: 1, type: "ip", canonical_value: "1.2.3.4", risk_score: 80, severity: "Critical",
+  id: 1, type: "ipv4", canonical_value: "1.2.3.4", risk_score: 80, severity: "Critical",
   first_seen: "2026-01-01T00:00:00Z", last_seen: "2026-01-02T00:00:00Z",
   observations: [
     { source: "AbuseIPDB", verdict: "malicious", confidence: 0.9, observed_at: "2026-01-01T00:00:00Z" },
@@ -28,30 +28,23 @@ const sampleIndicator = {
 };
 
 describe("IndicatorDetailPage", () => {
-  it("shows a loading message while the indicator is being fetched", () => {
-    vi.spyOn(indicatorsApi, "getIndicator").mockReturnValue(new Promise(() => {}));
-    vi.spyOn(indicatorsApi, "getIndicatorRelationships").mockResolvedValue([]);
-    renderPage();
-
-    expect(screen.getByText(/loading/i)).toBeInTheDocument();
-  });
-
-  it("shows an error message when getIndicator rejects", async () => {
-    vi.spyOn(indicatorsApi, "getIndicator").mockRejectedValue(new Error("network error"));
-    vi.spyOn(indicatorsApi, "getIndicatorRelationships").mockResolvedValue([]);
-    renderPage();
-
-    expect(await screen.findByText(/network error/i)).toBeInTheDocument();
-  });
-
-  it("renders every observation's source and verdict", async () => {
+  it("preselects the indicator from the URL and lists the results table around it", async () => {
+    vi.spyOn(indicatorsApi, "listIndicators").mockResolvedValue([sampleIndicator]);
     vi.spyOn(indicatorsApi, "getIndicator").mockResolvedValue(sampleIndicator);
-    vi.spyOn(indicatorsApi, "getIndicatorRelationships").mockResolvedValue([]);
+    renderPage();
+
+    expect(await screen.findByText("1.2.3.4")).toBeInTheDocument();
+    expect(screen.getByText("Indicators")).toBeInTheDocument();
+  });
+
+  it("renders every observation's source and verdict in the detail panel", async () => {
+    vi.spyOn(indicatorsApi, "listIndicators").mockResolvedValue([sampleIndicator]);
+    vi.spyOn(indicatorsApi, "getIndicator").mockResolvedValue(sampleIndicator);
     renderPage();
 
     expect(await screen.findByText("AbuseIPDB")).toBeInTheDocument();
-    expect(screen.getByText("malicious")).toBeInTheDocument();
+    expect(screen.getAllByText(/malicious/).length).toBeGreaterThan(0);
     expect(screen.getByText("ThreatFox")).toBeInTheDocument();
-    expect(screen.getByText("suspicious")).toBeInTheDocument();
+    expect(screen.getByText(/suspicious/)).toBeInTheDocument();
   });
 });

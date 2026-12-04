@@ -1,81 +1,104 @@
 import { Link, useLocation, useNavigate } from "react-router-dom"
 import { useQuery } from "@tanstack/react-query"
-import { Home, Radio, Satellite, Search } from "lucide-react"
+import { LayoutGrid, ShieldCheck, AlertTriangle, List, Globe, Layers, Plug, Settings } from "lucide-react"
 import { getMe } from "../api/auth"
+import { listIncidents } from "../api/incidents"
 import { useAuth } from "../auth/AuthContext"
-import { useTheme } from "../theme/ThemeContext"
+
+type NavItemProps = {
+  to: string
+  icon: React.ReactNode
+  label: string
+  count?: number
+  active: boolean
+}
+
+function NavItem({ to, icon, label, count, active }: NavItemProps) {
+  return (
+    <Link
+      to={to}
+      className={`flex items-center gap-[11px] h-[42px] pl-3 pr-[10px] rounded-[7px] text-[12px] transition-colors ${
+        active ? "bg-[#235443] text-white font-medium" : "text-[#b6c8bf] hover:bg-[#17342c]"
+      }`}
+    >
+      <span className="shrink-0">{icon}</span>
+      <span className="flex-1">{label}</span>
+      {count != null && <span className="text-[10px] font-medium text-[#9fb7ad]">{count}</span>}
+    </Link>
+  )
+}
 
 export function Sidebar() {
   const { logout } = useAuth()
   const navigate = useNavigate()
   const location = useLocation()
-  const { theme, toggleTheme } = useTheme()
   const { data } = useQuery({ queryKey: ["me"], queryFn: getMe })
+  const { data: incidents } = useQuery({ queryKey: ["incidents"], queryFn: () => listIncidents() })
+
+  const openIncidents = (incidents ?? []).filter((i) => i.status !== "resolved").length
+  const canSeeSecOps = data?.role !== "viewer"
 
   function handleLogout() {
     logout()
     navigate("/login")
   }
 
-  const investigateActive = location.pathname.startsWith("/alerts") || location.pathname.startsWith("/events")
-  const intelligenceActive = location.pathname.startsWith("/intelligence") || location.pathname.startsWith("/indicators")
+  const path = location.pathname
+  const intelligenceActive = path.startsWith("/intelligence") || path.startsWith("/indicators")
 
   return (
-    <nav className="w-48 flex-shrink-0 sticky top-0 h-screen overflow-y-auto bg-slate-800 text-slate-300 flex flex-col gap-1 px-2 py-4">
-      <div className="text-slate-50 font-semibold text-sm mb-4 px-2">ThreatLens</div>
+    <nav className="w-[216px] flex-shrink-0 sticky top-0 h-screen overflow-y-auto bg-[#102a25] flex flex-col gap-[26px] px-[18px] pt-[30px] pb-6">
+      <div className="flex items-center gap-2">
+        <span className="font-semibold text-[30px] text-white">relay</span>
+        <span className="text-[#51c4a0] text-[20px]">/</span>
+      </div>
 
-      <Link to="/home" className="flex items-center gap-2 px-2 py-2 rounded hover:bg-slate-700">
-        <Home size={16} /> Home
-      </Link>
+      <div className="bg-[#1a3830] rounded-[8px] px-3 pt-[9px] pb-2.5">
+        <div className="text-[#f0f6f3] text-[12px] font-medium">Northwood High</div>
+        <div className="text-[#a1b8af] text-[11px]">Demo environment ⌄</div>
+      </div>
 
-      <Link to="/intelligence" className="flex items-center gap-2 px-2 py-2 rounded hover:bg-slate-700">
-        <Radio size={16} /> Intelligence
-      </Link>
+      <div className="flex flex-col gap-[5px]">
+        <NavItem to="/home" icon={<LayoutGrid size={17} />} label="Overview" active={path.startsWith("/home")} />
 
-      {intelligenceActive && (
-        <div className="flex flex-col ml-6">
-          <Link to="/indicators" className="px-2 py-1 text-slate-400">
-            Indicators
-          </Link>
-        </div>
-      )}
+        <div className="text-[#78998d] text-[9px] font-semibold tracking-wide pt-1">SECURITY OPERATIONS</div>
+        {canSeeSecOps && (
+          <>
+            <NavItem to="/alerts" icon={<ShieldCheck size={17} />} label="Incidents" count={openIncidents} active={path.startsWith("/alerts")} />
+            <NavItem to="/alerts" icon={<AlertTriangle size={17} />} label="Alerts" active={false} />
+            <NavItem to="/events" icon={<List size={17} />} label="Events" active={path.startsWith("/events")} />
+          </>
+        )}
 
-      <Link to="/detect" className="flex items-center gap-2 px-2 py-2 rounded hover:bg-slate-700">
-        <Satellite size={16} /> Detect
-      </Link>
-
-      <Link to="/alerts" className="flex items-center gap-2 px-2 py-2 rounded hover:bg-slate-700">
-        <Search size={16} /> Investigate
-      </Link>
-
-      {investigateActive && data?.role !== "viewer" && (
-        <div className="flex flex-col ml-6">
-          <Link to="/alerts" className="px-2 py-1 text-slate-100">
-            Incidents
-          </Link>
-          <Link to="/events" className="px-2 py-1 text-slate-400">
-            Logs
-          </Link>
-        </div>
-      )}
+        <div className="text-[#78998d] text-[9px] font-semibold tracking-wide pt-1">THREAT INTELLIGENCE</div>
+        <NavItem to="/intelligence" icon={<Globe size={17} />} label="Intelligence" active={intelligenceActive} />
+        <NavItem to="/detect" icon={<Layers size={17} />} label="Detection rules" active={path.startsWith("/detect")} />
+        <NavItem to="/sources" icon={<Plug size={17} />} label="Sources & connectors" active={path.startsWith("/sources")} />
+      </div>
 
       <div className="flex-1" />
 
-      <div className="flex items-center justify-between border-t border-slate-700 pt-3 px-2">
-        <span className="capitalize">{theme}</span>
-        <button aria-label="toggle theme" onClick={toggleTheme} className="border border-slate-600 rounded px-2 py-1">
-          Theme
-        </button>
-      </div>
+      <div className="flex flex-col gap-4">
+        <Link to="/sources" className="flex items-center gap-[10px] text-[#b6c8bf] text-[12px] hover:text-white">
+          <Settings size={18} />
+          Settings
+        </Link>
 
-      <div className="px-2 pt-2">
-        <div>{data?.username}</div>
-        <div className="text-slate-500">{data?.role}</div>
-      </div>
+        <div className="pt-4 flex flex-col gap-1 text-[9px]">
+          <div className="text-[#85b6a0] font-semibold">SIMULATED DATA</div>
+          <div className="text-[#90a99e]">No live credentials connected.</div>
+        </div>
 
-      <button onClick={handleLogout} className="border border-slate-600 rounded px-2 py-1 mx-2 mt-2">
-        Logout
-      </button>
+        <div className="flex items-center justify-between border-t border-[#1a3830] pt-3 text-[11px] text-[#b6c8bf]">
+          <div>
+            <div className="text-white">{data?.username}</div>
+            <div className="text-[#78998d] capitalize">{data?.role}</div>
+          </div>
+          <button aria-label="logout" onClick={handleLogout} className="border border-[#2a4a40] rounded px-2 py-1 hover:bg-[#17342c]">
+            Logout
+          </button>
+        </div>
+      </div>
     </nav>
   )
 }

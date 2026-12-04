@@ -5,19 +5,18 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import App from "./App";
 import * as AuthContext from "./auth/AuthContext";
 import * as authApi from "./api/auth";
-import { ThemeProvider } from "./theme/ThemeContext";
+import * as incidentsApi from "./api/incidents";
 
 function renderAt(path: string) {
   vi.spyOn(AuthContext, "useAuth").mockReturnValue({ token: "tok", login: vi.fn(), logout: vi.fn() });
   vi.spyOn(authApi, "getMe").mockResolvedValue({ id: 1, username: "alice", role: "analyst" });
+  vi.spyOn(incidentsApi, "listIncidents").mockResolvedValue([]);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={queryClient}>
-      <ThemeProvider>
-        <MemoryRouter initialEntries={[path]}>
-          <App />
-        </MemoryRouter>
-      </ThemeProvider>
+      <MemoryRouter initialEntries={[path]}>
+        <App />
+      </MemoryRouter>
     </QueryClientProvider>
   );
 }
