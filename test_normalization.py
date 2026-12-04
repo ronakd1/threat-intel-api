@@ -1,6 +1,6 @@
 import pytest
 from datetime import datetime, timezone
-from normalization import normalize_ip, normalize_domain, normalize_url, normalize_hash, normalize_cidr, normalize_ad_event, normalize_defender_event
+from normalization import normalize_ip, normalize_domain, normalize_url, normalize_hash, normalize_cidr, normalize_ad_event, normalize_defender_event, normalize_meraki_event
 
 def test_normalize_ip_returns_type_and_canonical_value():
     result = normalize_ip("8.8.8.8")
@@ -261,3 +261,61 @@ def test_normalize_defender_event_does_not_duplicate_top_level_fields_into_attri
     assert "Timestamp" not in attributes
     assert "DeviceName" not in attributes
     assert "AccountName" not in attributes
+
+def _ids_alert_event(message="GPL SNMP public access tcp", blocked=False, client_mac="11:22:33:44:55:66"):
+    return {"ts": "2026-01-01T12:00:03.123456Z", "eventType": "IDS Alert", "deviceMac": "aa:bb:cc:00:00:01",
+            "clientMac": client_mac, "srcIp": "10.20.1.15", "destIp": "185.220.101.7", "protocol": "tcp",
+            "classification": "Potentially Bad Traffic", "priority": "1", "message": message,
+            "signature": message, "sigSource": "IDS-Alert", "ruleId": "meraki:intrusion/snort/GID/1/SID/1411",
+            "blocked": blocked}
+
+def _file_scanned_event(disposition="malicious", action="blocked", client_mac="11:22:33:44:55:77"):
+    return {"ts": "2026-01-01T12:05:00.000000Z", "eventType": "File Scanned", "clientName": "ws-014",
+            "clientMac": client_mac, "clientIp": "10.20.1.22", "srcIp": "10.20.1.22", "destIp": "93.184.216.34",
+            "protocol": "https", "uri": "https://example.com/invoice.exe", "canonicalName": "invoice.exe",
+            "destinationPort": 443, "fileHash": "a" * 64, "fileType": "exe", "disposition": disposition,
+            "action": action, "fileSizeBytes": 184320}
+
+def _tls_decrypt_alert_event(message="Unsupported cipher suite", client_ip="10.20.1.30"):
+    return {"ts": "2026-01-01T12:10:00.000000Z", "eventType": "TLS Decrypt Alert", "clientName": "ws-021",
+            "clientIp": client_ip, "srcIp": client_ip, "destIp": "45.33.32.156", "protocol": "tcp",
+            "message": message, "serverName": "cdn.badtls.example", "nbarApplication": "SSL",
+            "sourcePort": 51000, "destinationPort": 443, "errorCode": "1", "direction": 1}
+
+def test_normalize_meraki_event_maps_ids_alert_core_fields():
+    result = normalize_meraki_event(_ids_alert_event())
+    assert result["category"] == "network_security"
+    assert result["action"] == "ids_alert"
+    assert result["outcome"] == "observed"
+    assert result["username"] is None
+    assert result["src_ip"] == "10.20.1.15"
+    assert result["client_mac"] == "11:22:33:44:55:66"
+    assert result["client_ip"] is None
+    assert result["event_time"] == datetime(2026, 1, 1, 12, 0, 3, 123456, tzinfo=timezone.utc)
+
+def test_normalize_meraki_event_ids_alert_attributes():
+    attributes = normalize_meraki_event(_ids_alert_event())["attributes"]
+    assert attributes["message"] == "GPL SNMP public access tcp"
+    assert attributes["blocked"] is False
+    assert attributes["priority"] == "1"
+    assert attributes["clientMac"] == "11:22:33:44:55:66"
+
+def test_normalize_meraki_event_file_scanned_maps_core_and_attributes():
+    result = normalize_meraki_event(_file_scanned_event())
+    assert result["action"] == "file_scanned"
+    assert result["client_mac"] == "11:22:33:44:55:77"
+    assert result["client_ip"] == "10.20.1.22"
+    assert result["attributes"]["disposition"] == "malicious"
+    assert result["attributes"]["fileType"] == "exe"
+
+def test_normalize_meraki_event_tls_decrypt_alert_has_no_client_mac():
+    result = normalize_meraki_event(_tls_decrypt_alert_event())
+    assert result["action"] == "tls_decrypt_alert"
+    assert result["client_mac"] is None
+    assert result["client_ip"] == "10.20.1.30"
+    assert result["attributes"]["message"] == "Unsupported cipher suite"
+
+def test_normalize_meraki_event_does_not_duplicate_top_level_fields_into_attributes():
+    attributes = normalize_meraki_event(_ids_alert_event())["attributes"]
+    assert "ts" not in attributes
+    assert "eventType" not in attributes

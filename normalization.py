@@ -95,6 +95,49 @@ def normalize_defender_event(raw_payload: dict) -> dict:
         "event_time": datetime.fromisoformat(raw_payload["Timestamp"]),
     }
 
+# per-eventType field names, from Meraki MX security appliance event log API
+IDS_ALERT_ATTRIBUTE_FIELDS = (
+    "deviceMac", "clientMac", "srcIp", "destIp", "protocol", "classification", "priority", "message",
+    "signature", "sigSource", "ruleId", "blocked",
+)
+FILE_SCANNED_ATTRIBUTE_FIELDS = (
+    "clientName", "clientMac", "clientIp", "srcIp", "destIp", "protocol", "uri", "canonicalName",
+    "destinationPort", "fileHash", "fileType", "disposition", "action", "fileSizeBytes",
+)
+TLS_DECRYPT_ALERT_ATTRIBUTE_FIELDS = (
+    "clientName", "clientIp", "srcIp", "destIp", "protocol", "message", "serverName", "nbarApplication",
+    "sourcePort", "destinationPort", "errorCode", "direction",
+)
+
+MERAKI_ATTRIBUTE_FIELDS = {
+    "IDS Alert": IDS_ALERT_ATTRIBUTE_FIELDS,
+    "File Scanned": FILE_SCANNED_ATTRIBUTE_FIELDS,
+    "TLS Decrypt Alert": TLS_DECRYPT_ALERT_ATTRIBUTE_FIELDS,
+}
+
+MERAKI_ACTIONS = {
+    "IDS Alert": "ids_alert",
+    "File Scanned": "file_scanned",
+    "TLS Decrypt Alert": "tls_decrypt_alert",
+}
+
+def _meraki_attributes(event_type: str, raw_payload: dict):
+    return {field: raw_payload[field] for field in MERAKI_ATTRIBUTE_FIELDS[event_type] if field in raw_payload}
+
+def normalize_meraki_event(raw_payload: dict) -> dict:
+    event_type = raw_payload["eventType"]
+    return {
+        "category": "network_security",
+        "action": MERAKI_ACTIONS[event_type],
+        "outcome": "observed",
+        "username": None,
+        "src_ip": raw_payload["srcIp"],
+        "attributes": _meraki_attributes(event_type, raw_payload),
+        "event_time": datetime.fromisoformat(raw_payload["ts"]),
+        "client_mac": raw_payload.get("clientMac"),
+        "client_ip": raw_payload.get("clientIp"),
+    }
+
 def normalize_ad_event(raw_payload: dict) -> dict:
     event_id = raw_payload["EventID"]
     event_data = raw_payload["EventData"]
