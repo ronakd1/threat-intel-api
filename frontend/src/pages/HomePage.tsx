@@ -10,7 +10,7 @@ const MAX_HOUR = Math.max(...INGESTION_HOURS)
 
 const CONNECTORS = [
   { name: "Active Directory", status: "Receiving · last output 8s ago", enabled: true },
-  { name: "Windows Defender", status: "Planned · not connected", enabled: false },
+  { name: "Windows Defender", status: "Receiving · last output 8s ago", enabled: true },
   { name: "Cisco Meraki", status: "Planned · not connected", enabled: false },
 ]
 

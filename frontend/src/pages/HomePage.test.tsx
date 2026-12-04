@@ -56,5 +56,6 @@ describe("HomePage", () => {
     expect(await screen.findByText("Active Directory")).toBeInTheDocument();
     expect(screen.getByText("Windows Defender")).toBeInTheDocument();
     expect(screen.getByText("Cisco Meraki")).toBeInTheDocument();
+    expect(screen.getByLabelText("Windows Defender enabled")).toBeInTheDocument();
   });
 });

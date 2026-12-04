@@ -2,7 +2,7 @@ from sqlmodel import Session, select
 from sqlalchemy import func
 from database import engine
 from models import Rule, RuleDeployment
-from rules_seed import AD_IDENTITY_RULES, seed_rules
+from rules_seed import AD_IDENTITY_RULES, DEFENDER_PROCESS_RULES, seed_rules
 
 VALID_KINDS = {"match", "count_threshold", "sequence", "duration"}
 
@@ -32,29 +32,56 @@ def test_seed_rules_persists_mitre_tactics_and_risk_scenario(clean_db):
 
 def test_seed_rules_persists_all_and_is_idempotent(clean_db):
     count = seed_rules()
-    assert count == len(AD_IDENTITY_RULES)
+    assert count == len(AD_IDENTITY_RULES) + len(DEFENDER_PROCESS_RULES)
 
     with Session(engine) as session:
         persisted = session.exec(select(func.count()).select_from(Rule)).one()
-    assert persisted == len(AD_IDENTITY_RULES)
+    assert persisted == len(AD_IDENTITY_RULES) + len(DEFENDER_PROCESS_RULES)
 
     seed_rules()
     with Session(engine) as session:
         persisted_again = session.exec(select(func.count()).select_from(Rule)).one()
-    assert persisted_again == len(AD_IDENTITY_RULES)
+    assert persisted_again == len(AD_IDENTITY_RULES) + len(DEFENDER_PROCESS_RULES)
 
 def test_seed_rules_backfills_one_deployment_per_rule(clean_db):
     seed_rules()
+
+    ad_ids = {rule["rule_id"] for rule in AD_IDENTITY_RULES}
+    defender_ids = {rule["rule_id"] for rule in DEFENDER_PROCESS_RULES}
 
     with Session(engine) as session:
         for rule in session.exec(select(Rule)).all():
             statement = select(RuleDeployment).where(RuleDeployment.rule_id == rule.rule_id)
             deployments = session.exec(statement).all()
             assert len(deployments) == 1
-            assert deployments[0].source == "ad"
-            assert deployments[0].technology == "windows_security_log"
+            if rule.rule_id in ad_ids:
+                assert deployments[0].source == "ad"
+                assert deployments[0].technology == "windows_security_log"
+            else:
+                assert rule.rule_id in defender_ids
+                assert deployments[0].source == "defender"
+                assert deployments[0].technology == "microsoft_defender_for_endpoint"
 
     seed_rules()
     with Session(engine) as session:
         count = session.exec(select(func.count()).select_from(RuleDeployment)).one()
-    assert count == len(AD_IDENTITY_RULES)
+    assert count == len(AD_IDENTITY_RULES) + len(DEFENDER_PROCESS_RULES)
+
+def test_defender_rule_batch_has_unique_ids_and_valid_condition_kinds():
+    rule_ids = [rule["rule_id"] for rule in DEFENDER_PROCESS_RULES]
+    assert len(rule_ids) == len(set(rule_ids)) == 15
+    for rule in DEFENDER_PROCESS_RULES:
+        assert rule["condition"]["kind"] in VALID_KINDS
+        assert rule["logsource"]["category"] == "process_execution"
+
+def test_defender_rule_batch_has_mitre_tactics_and_risk_scenario_tags():
+    for rule in DEFENDER_PROCESS_RULES:
+        assert rule["mitre_tactics"]
+        assert rule["risk_scenario"]
+
+def test_seed_rules_deploys_defender_rules_with_defender_technology(clean_db):
+    seed_rules()
+    with Session(engine) as session:
+        deployment = session.exec(select(RuleDeployment).where(RuleDeployment.rule_id == "DEFEND-001")).first()
+    assert deployment.source == "defender"
+    assert deployment.technology == "microsoft_defender_for_endpoint"

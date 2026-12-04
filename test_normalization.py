@@ -1,6 +1,6 @@
 import pytest
 from datetime import datetime, timezone
-from normalization import normalize_ip, normalize_domain, normalize_url, normalize_hash, normalize_cidr, normalize_ad_event
+from normalization import normalize_ip, normalize_domain, normalize_url, normalize_hash, normalize_cidr, normalize_ad_event, normalize_defender_event
 
 def test_normalize_ip_returns_type_and_canonical_value():
     result = normalize_ip("8.8.8.8")
@@ -216,3 +216,48 @@ def test_normalize_ad_event_group_membership_captures_vendor_fields_and_keeps_gr
     assert attributes["TargetSid"] == "S-1-5-21-1-2-3-9001"
     assert attributes["MemberSid"] == "S-1-5-21-1-2-3-1001"
     assert attributes["SubjectUserName"] == "admin.bob"
+
+def _defender_event(file_name="powershell.exe", command_line="powershell.exe -Command Get-Process", initiating="explorer.exe"):
+    return {
+        "Timestamp": "2026-01-01T12:00:03.123456Z",
+        "DeviceId": "device-sha-abc123",
+        "DeviceName": "ws-001.corp.local",
+        "ActionType": "ProcessCreated",
+        "FileName": file_name,
+        "FolderPath": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "SHA256": "a" * 64,
+        "ProcessId": 4821,
+        "ProcessCommandLine": command_line,
+        "AccountDomain": "CORP",
+        "AccountName": "jane.doe",
+        "InitiatingProcessFileName": initiating,
+        "InitiatingProcessFolderPath": "C:\\Windows\\explorer.exe",
+        "InitiatingProcessCommandLine": initiating,
+        "InitiatingProcessId": 3310,
+        "InitiatingProcessAccountName": "jane.doe",
+        "ReportId": 192837465,
+    }
+
+def test_normalize_defender_event_maps_core_fields():
+    result = normalize_defender_event(_defender_event())
+    assert result["category"] == "process_execution"
+    assert result["action"] == "process_created"
+    assert result["outcome"] == "observed"
+    assert result["username"] == "jane.doe"
+    assert result["hostname"] == "ws-001.corp.local"
+    assert result["src_ip"] is None
+    assert result["event_time"] == datetime(2026, 1, 1, 12, 0, 3, 123456, tzinfo=timezone.utc)
+
+def test_normalize_defender_event_captures_vendor_attributes():
+    attributes = normalize_defender_event(_defender_event())["attributes"]
+    assert attributes["FileName"] == "powershell.exe"
+    assert attributes["ProcessCommandLine"] == "powershell.exe -Command Get-Process"
+    assert attributes["InitiatingProcessFileName"] == "explorer.exe"
+    assert attributes["ReportId"] == 192837465
+    assert attributes["DeviceId"] == "device-sha-abc123"
+
+def test_normalize_defender_event_does_not_duplicate_top_level_fields_into_attributes():
+    attributes = normalize_defender_event(_defender_event())["attributes"]
+    assert "Timestamp" not in attributes
+    assert "DeviceName" not in attributes
+    assert "AccountName" not in attributes

@@ -73,6 +73,28 @@ def _ad_attributes(event_id: int, event_data: dict, **extra):
     attributes.update(extra)
     return attributes
 
+# MDE DeviceProcessEvents columns
+DEFENDER_ATTRIBUTE_FIELDS = (
+    "DeviceId", "ActionType", "FileName", "FolderPath", "SHA256", "ProcessId", "ProcessCommandLine",
+    "AccountDomain", "InitiatingProcessFileName", "InitiatingProcessFolderPath",
+    "InitiatingProcessCommandLine", "InitiatingProcessId", "InitiatingProcessAccountName", "ReportId",
+)
+
+def _defender_attributes(raw_payload: dict):
+    return {field: raw_payload[field] for field in DEFENDER_ATTRIBUTE_FIELDS if field in raw_payload}
+
+def normalize_defender_event(raw_payload: dict) -> dict:
+    return {
+        "category": "process_execution",
+        "action": "process_created",
+        "outcome": "observed",
+        "username": raw_payload["AccountName"],
+        "hostname": raw_payload["DeviceName"],
+        "src_ip": None,
+        "attributes": _defender_attributes(raw_payload),
+        "event_time": datetime.fromisoformat(raw_payload["Timestamp"]),
+    }
+
 def normalize_ad_event(raw_payload: dict) -> dict:
     event_id = raw_payload["EventID"]
     event_data = raw_payload["EventData"]

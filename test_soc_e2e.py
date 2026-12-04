@@ -1,10 +1,12 @@
-from datetime import datetime, timezone
+import copy
+from datetime import datetime, timedelta, timezone
 from sqlmodel import Session, select
 from database import engine, upsert_identity, upsert_device
 from models import Finding, Incident, IncidentFinding
 from simulator.inventory import generate_inventory
 from simulator.ad_events import generate_benign_ad_events, inject_failed_login_burst_scenario
-from connectors import ingest_ad_events
+from simulator.defender_events import generate_benign_defender_events, inject_lolbin_then_persistence_scenario, inject_shadow_copy_then_admin_scenario
+from connectors import ingest_ad_events, ingest_defender_events
 from rule_engine import evaluate_rules_for_event
 from rules_seed import seed_rules
 
@@ -51,3 +53,115 @@ def test_rule_engine_against_realistic_ad_replay(clean_db):
     assert auth_001_findings[0].id in linked_finding_ids
     assert auth_002_findings[0].id in linked_finding_ids
     assert len({link.incident_id for link in links}) == 1
+
+def _build_burst_event(template: dict, identity: dict, device: dict, time, file_name: str, folder_path: str, command_line: str, report_id: int) -> dict:
+    event = copy.deepcopy(template)
+    event["Timestamp"] = time.isoformat()
+    event["DeviceId"] = f"device-sha-{device['external_id']}"
+    event["DeviceName"] = f"{device['hostname']}.corp.local"
+    event["AccountDomain"] = "CORP"
+    event["AccountName"] = identity["username"]
+    event["InitiatingProcessAccountName"] = identity["username"]
+    event["FileName"] = file_name
+    event["FolderPath"] = folder_path
+    event["ProcessCommandLine"] = command_line
+    event["InitiatingProcessFileName"] = "cmd.exe"
+    event["InitiatingProcessFolderPath"] = "C:\\Windows\\System32\\cmd.exe"
+    event["InitiatingProcessCommandLine"] = "cmd.exe /c dir"
+    event["ReportId"] = report_id
+    return event
+
+def test_defender_rule_engine_against_realistic_process_replay(clean_db):
+    identities, devices = generate_inventory(SEED)
+    for identity in identities:
+        upsert_identity(identity["external_id"], identity["username"], identity["display_name"])
+    for device in devices:
+        upsert_device(device["external_id"], device["hostname"], device["device_type"])
+
+    events = generate_benign_defender_events(SEED, identities, devices, count=1000, start_time=START_TIME)
+    events = inject_lolbin_then_persistence_scenario(events, SEED, identities, devices, at_index=len(events) // 3)
+    events = inject_shadow_copy_then_admin_scenario(events, SEED, identities, devices, at_index=2 * len(events) // 3)
+    events.sort(key=lambda e: e["Timestamp"])
+
+    # Controller ruling: neither injected scenario above is a true positive for DEFEND-012/013
+    # (both count_threshold), so build two small synthetic bursts here directly, each confined to
+    # its own host, distinct from both the lolbin/shadow-copy scenario host (ws-001, picked by the
+    # injectors' own rng) and from each other, so correlation stays unambiguous. Both bursts are
+    # timestamped well after the rest of the replay so they can't pick up stray benign events from
+    # the random stream into their count windows.
+    template = events[0]
+    last_time = datetime.fromisoformat(events[-1]["Timestamp"])
+    discovery_identity = identities[0]
+    discovery_device = next(d for d in devices if d["hostname"] == "desk-002")
+    discovery_commands = [
+        ("whoami.exe", "C:\\Windows\\System32\\whoami.exe", "whoami.exe /all"),
+        ("nltest.exe", "C:\\Windows\\System32\\nltest.exe", "nltest.exe /dsgetdc:corp.local"),
+        ("net.exe", "C:\\Windows\\System32\\net.exe", "net.exe view"),
+        ("systeminfo.exe", "C:\\Windows\\System32\\systeminfo.exe", "systeminfo.exe"),
+    ]
+    discovery_start = last_time + timedelta(days=1)
+    discovery_burst = [
+        _build_burst_event(template, discovery_identity, discovery_device, discovery_start + timedelta(minutes=i), file_name, folder_path, command_line, 900000 + i)
+        for i, (file_name, folder_path, command_line) in enumerate(discovery_commands)
+    ]
+
+    # 12 events a minute apart, all inside DEFEND-013's 15-minute window: crosses min_count=10 at the
+    # 10th, and the 11th/12th prove it doesn't re-fire on the same covered window.
+    volume_identity = identities[1]
+    volume_device = next(d for d in devices if d["hostname"] == "desk-003")
+    volume_start = last_time + timedelta(days=2)
+    volume_burst = [
+        _build_burst_event(template, volume_identity, volume_device, volume_start + timedelta(minutes=i), "chrome.exe", "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", "chrome.exe", 910000 + i)
+        for i in range(12)
+    ]
+
+    events = events + discovery_burst + volume_burst
+
+    seed_rules()
+
+    for raw_event in events:
+        result = ingest_defender_events([raw_event])
+        for normalized_event in result["normalized_events"]:
+            evaluate_rules_for_event(normalized_event)
+
+    with Session(engine) as session:
+        findings = session.exec(select(Finding)).all()
+        incidents = session.exec(select(Incident)).all()
+        links = session.exec(select(IncidentFinding)).all()
+
+    # Each injected end-event (the schtasks/create and the net/administrators events) independently
+    # satisfies its own match-kind rule (DEFEND-009, DEFEND-010) AND serves as the sequence rule's
+    # end-event (DEFEND-014, DEFEND-015) — same double-firing shape as AD's AUTH-001+AUTH-002.
+    # DEFEND-012/013 come from the two synthetic bursts above, not from the lolbin/shadow-copy scenarios.
+    expected_rule_ids = {"DEFEND-005", "DEFEND-009", "DEFEND-014", "DEFEND-011", "DEFEND-010", "DEFEND-015", "DEFEND-012", "DEFEND-013"}
+    by_rule = {rule_id: [f for f in findings if f.rule_id == rule_id] for rule_id in expected_rule_ids}
+    other_findings = [f for f in findings if f.rule_id not in expected_rule_ids]
+
+    for rule_id, rule_findings in by_rule.items():
+        assert len(rule_findings) == 1, rule_id
+    assert other_findings == []
+    found = {rule_id: rule_findings[0] for rule_id, rule_findings in by_rule.items()}
+
+    lolbin_host = found["DEFEND-005"].hostname
+    assert lolbin_host is not None
+    assert found["DEFEND-009"].hostname == lolbin_host
+    assert found["DEFEND-014"].hostname == lolbin_host
+
+    shadow_host = found["DEFEND-011"].hostname
+    assert shadow_host is not None
+    assert found["DEFEND-010"].hostname == shadow_host
+    assert found["DEFEND-015"].hostname == shadow_host
+
+    assert found["DEFEND-012"].hostname == f"{discovery_device['hostname']}.corp.local"
+    assert len(found["DEFEND-012"].evidence_event_ids) == 3
+    assert found["DEFEND-013"].hostname == f"{volume_device['hostname']}.corp.local"
+    assert len(found["DEFEND-013"].evidence_event_ids) == 10
+
+    assert len(incidents) == 2
+    incident_findings = {}
+    for link in links:
+        incident_findings.setdefault(link.incident_id, set()).add(link.finding_id)
+    assert sorted(incident_findings.values(), key=min) == sorted([
+        {found["DEFEND-005"].id, found["DEFEND-014"].id},
+        {found["DEFEND-011"].id, found["DEFEND-015"].id},
+    ], key=min)

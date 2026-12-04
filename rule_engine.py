@@ -9,8 +9,11 @@ def _scope_kwargs(group_by: str, group_value) -> dict:
 
 def _matches_selection(event: NormalizedEvent, selection: dict) -> bool:
     for field, expected in selection.items():
-        value = getattr(event, field, None)
-        if isinstance(expected, list):
+        value = getattr(event, field) if hasattr(event, field) else event.attributes.get(field)
+        if isinstance(expected, dict) and "contains" in expected:
+            if not isinstance(value, str) or expected["contains"].lower() not in value.lower():
+                return False
+        elif isinstance(expected, list):
             if value not in expected:
                 return False
         elif value != expected:
@@ -65,6 +68,8 @@ def _evaluate_rule(rule, event: NormalizedEvent):
             severity=rule.severity,
             identity_id=event.identity_id,
             device_id=event.device_id,
+            hostname=event.hostname,
+            src_ip=event.src_ip,
             evidence_event_ids=[event.id],
             explanation=rule.title,
             occurred_at=event.event_time,

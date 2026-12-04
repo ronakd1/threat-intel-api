@@ -2,7 +2,7 @@ from unittest.mock import patch, MagicMock
 from sqlmodel import Session, select, func
 from database import upsert_identity, upsert_device, engine
 from models import Identity, SecurityEvent, NormalizedEvent
-from connectors import sync_ad_inventory, ingest_ad_events
+from connectors import sync_ad_inventory, ingest_ad_events, ingest_defender_events
 
 def test_upsert_identity_creates_then_updates(clean_db):
     first = upsert_identity("user-001", "jane.doe", "Jane Doe")
@@ -176,3 +176,53 @@ def test_ingest_ad_events_persists_vendor_attributes_in_jsonb(clean_db):
     assert normalized.attributes["EventID"] == 4634
     assert normalized.attributes["LogonType"] == 3
     assert normalized.attributes["TargetUserSid"] == "S-1-5-21-1-2-3-1001"
+
+def _defender_event(file_name="powershell.exe", command_line="powershell.exe -Command Get-Process", initiating="explorer.exe"):
+    return {
+        "Timestamp": "2026-01-01T12:00:03.123456Z",
+        "DeviceId": "device-sha-abc123",
+        "DeviceName": "ws-001.corp.local",
+        "ActionType": "ProcessCreated",
+        "FileName": file_name,
+        "FolderPath": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "SHA256": "a" * 64,
+        "ProcessId": 4821,
+        "ProcessCommandLine": command_line,
+        "AccountDomain": "CORP",
+        "AccountName": "jane.doe",
+        "InitiatingProcessFileName": initiating,
+        "InitiatingProcessFolderPath": "C:\\Windows\\explorer.exe",
+        "InitiatingProcessCommandLine": initiating,
+        "InitiatingProcessId": 3310,
+        "InitiatingProcessAccountName": "jane.doe",
+        "ReportId": 192837465,
+    }
+
+def test_ingest_defender_events_persists_raw_and_normalized_event(clean_db):
+    upsert_identity("user-001", "jane.doe", "Jane Doe")
+    result = ingest_defender_events([_defender_event()])
+    assert result["fetched"] == 1
+    assert result["persisted"] == 1
+    assert len(result["normalized_events"]) == 1
+    with Session(engine) as session:
+        normalized = session.exec(select(NormalizedEvent)).first()
+    assert normalized.category == "process_execution"
+    assert normalized.identity_id is not None
+    assert normalized.attributes["FileName"] == "powershell.exe"
+
+def test_ingest_defender_events_is_idempotent_on_replay(clean_db):
+    upsert_identity("user-001", "jane.doe", "Jane Doe")
+    event = _defender_event()
+    ingest_defender_events([event])
+    ingest_defender_events([event])
+    with Session(engine) as session:
+        normalized_count = session.exec(select(func.count()).select_from(NormalizedEvent)).one()
+    assert normalized_count == 1
+
+def test_ingest_defender_events_skips_malformed_event_without_aborting_batch(clean_db):
+    upsert_identity("user-001", "jane.doe", "Jane Doe")
+    malformed = {"Timestamp": "2026-01-01T12:00:00Z"}
+    result = ingest_defender_events([malformed, _defender_event()])
+    assert result["fetched"] == 2
+    assert result["persisted"] == 1
+    assert result["skipped"] == 1

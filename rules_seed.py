@@ -222,8 +222,183 @@ AD_IDENTITY_RULES: list[dict] = [
     },
 ]
 
+DEFENDER_PROCESS_RULES: list[dict] = [
+    {
+        "rule_id": "DEFEND-001",
+        "title": "regsvr32.exe used to execute remote scriptlet (Squiblydoo)",
+        "logsource": {"category": "process_execution"},
+        "selections": {"sel_regsvr32": {"FileName": "regsvr32.exe", "ProcessCommandLine": {"contains": "/i:http"}}},
+        "condition": {"kind": "match", "selection": "sel_regsvr32"},
+        "severity": "high",
+
+        "mitre_tactics": ["Defense Evasion"],
+        "risk_scenario": "LOLBin-based remote code execution via regsvr32",
+    },
+    {
+        "rule_id": "DEFEND-002",
+        "title": "certutil.exe used to download a remote payload",
+        "logsource": {"category": "process_execution"},
+        "selections": {"sel_certutil": {"FileName": "certutil.exe", "ProcessCommandLine": {"contains": "urlcache"}}},
+        "condition": {"kind": "match", "selection": "sel_certutil"},
+        "severity": "high",
+
+        "mitre_tactics": ["Command and Control"],
+        "risk_scenario": "LOLBin-based payload download via certutil",
+    },
+    {
+        "rule_id": "DEFEND-003",
+        "title": "mshta.exe spawned by an Office application",
+        "logsource": {"category": "process_execution"},
+        "selections": {"sel_mshta": {"FileName": "mshta.exe", "InitiatingProcessFileName": ["outlook.exe", "winword.exe", "excel.exe", "powerpnt.exe"]}},
+        "condition": {"kind": "match", "selection": "sel_mshta"},
+        "severity": "high",
+
+        "mitre_tactics": ["Initial Access", "Execution"],
+        "risk_scenario": "Malicious document launching mshta.exe",
+    },
+    {
+        "rule_id": "DEFEND-004",
+        "title": "cmd.exe spawned by an Office application",
+        "logsource": {"category": "process_execution"},
+        "selections": {"sel_office_cmd": {"FileName": "cmd.exe", "InitiatingProcessFileName": ["outlook.exe", "winword.exe", "excel.exe", "powerpnt.exe"]}},
+        "condition": {"kind": "match", "selection": "sel_office_cmd"},
+        "severity": "high",
+
+        "mitre_tactics": ["Execution"],
+        "risk_scenario": "Malicious document launching cmd.exe",
+    },
+    {
+        "rule_id": "DEFEND-005",
+        "title": "powershell.exe invoked with an encoded command",
+        "logsource": {"category": "process_execution"},
+        "selections": {"sel_enc_powershell": {"FileName": "powershell.exe", "ProcessCommandLine": {"contains": "-enc"}}},
+        "condition": {"kind": "match", "selection": "sel_enc_powershell"},
+        "severity": "medium",
+
+        "mitre_tactics": ["Execution", "Defense Evasion"],
+        "risk_scenario": "Obfuscated PowerShell execution",
+    },
+    {
+        "rule_id": "DEFEND-006",
+        "title": "powershell.exe invoked with an execution-policy bypass",
+        "logsource": {"category": "process_execution"},
+        "selections": {"sel_bypass_powershell": {"FileName": "powershell.exe", "ProcessCommandLine": {"contains": "bypass"}}},
+        "condition": {"kind": "match", "selection": "sel_bypass_powershell"},
+        "severity": "medium",
+
+        "mitre_tactics": ["Defense Evasion"],
+        "risk_scenario": "PowerShell execution-policy bypass",
+    },
+    {
+        "rule_id": "DEFEND-007",
+        "title": "Script interpreter invoked against a file in the Downloads folder",
+        "logsource": {"category": "process_execution"},
+        "selections": {"sel_script_downloads": {"FileName": ["wscript.exe", "cscript.exe"], "ProcessCommandLine": {"contains": "downloads"}}},
+        "condition": {"kind": "match", "selection": "sel_script_downloads"},
+        "severity": "medium",
+
+        "mitre_tactics": ["Execution"],
+        "risk_scenario": "Script execution from a user-writable download location",
+    },
+    {
+        "rule_id": "DEFEND-008",
+        "title": "Process executing from a temp directory",
+        "logsource": {"category": "process_execution"},
+        "selections": {"sel_temp_path": {"FolderPath": {"contains": "temp"}}},
+        "condition": {"kind": "match", "selection": "sel_temp_path"},
+        "severity": "medium",
+
+        "mitre_tactics": ["Execution", "Defense Evasion"],
+        "risk_scenario": "Execution from a user-writable temp directory",
+    },
+    {
+        "rule_id": "DEFEND-009",
+        "title": "Scheduled task created via schtasks.exe",
+        "logsource": {"category": "process_execution"},
+        "selections": {"sel_schtasks_create": {"FileName": "schtasks.exe", "ProcessCommandLine": {"contains": "/create"}}},
+        "condition": {"kind": "match", "selection": "sel_schtasks_create"},
+        "severity": "medium",
+
+        "mitre_tactics": ["Persistence"],
+        "risk_scenario": "Scheduled-task-based persistence",
+    },
+    {
+        "rule_id": "DEFEND-010",
+        "title": "net.exe used to modify the local administrators group",
+        "logsource": {"category": "process_execution"},
+        "selections": {"sel_net_admin": {"FileName": "net.exe", "ProcessCommandLine": {"contains": "administrators"}}},
+        "condition": {"kind": "match", "selection": "sel_net_admin"},
+        "severity": "high",
+
+        "mitre_tactics": ["Persistence", "Privilege Escalation"],
+        "risk_scenario": "Unauthorized local administrator addition",
+    },
+    {
+        "rule_id": "DEFEND-011",
+        "title": "vssadmin.exe used to delete shadow copies",
+        "logsource": {"category": "process_execution"},
+        "selections": {"sel_shadow_delete": {"FileName": "vssadmin.exe", "ProcessCommandLine": {"contains": "delete shadows"}}},
+        "condition": {"kind": "match", "selection": "sel_shadow_delete"},
+        "severity": "high",
+
+        "mitre_tactics": ["Impact"],
+        "risk_scenario": "Shadow-copy deletion ahead of ransomware/destructive activity",
+    },
+    {
+        "rule_id": "DEFEND-012",
+        "title": "Burst of discovery commands on a single host",
+        "logsource": {"category": "process_execution"},
+        "selections": {"sel_discovery": {"FileName": ["whoami.exe", "nltest.exe", "net.exe", "systeminfo.exe"]}},
+        "condition": {"kind": "count_threshold", "selection": "sel_discovery", "group_by": "hostname", "window_minutes": 10, "min_count": 3},
+        "severity": "medium",
+
+        "mitre_tactics": ["Discovery"],
+        "risk_scenario": "Post-compromise host/domain discovery",
+    },
+    {
+        "rule_id": "DEFEND-013",
+        "title": "High-volume process-creation burst on a single host",
+        "logsource": {"category": "process_execution"},
+        "selections": {"sel_any_process": {}},
+        # tuned against the simulator's benign density (<=4/host/15min), far below a real host's - revisit after a generator-density pass
+        "condition": {"kind": "count_threshold", "selection": "sel_any_process", "group_by": "hostname", "window_minutes": 15, "min_count": 10},
+        "severity": "medium",
+
+        "mitre_tactics": ["Execution"],
+        "risk_scenario": "Abnormal process-creation volume on one host",
+    },
+    {
+        "rule_id": "DEFEND-014",
+        "title": "Scheduled-task persistence following an encoded PowerShell execution",
+        "logsource": {"category": "process_execution"},
+        "selections": {"sel_schtasks_create": {"FileName": "schtasks.exe", "ProcessCommandLine": {"contains": "/create"}}},
+        "condition": {"kind": "sequence", "selection": "sel_schtasks_create", "after_rule_id": "DEFEND-005", "group_by": "hostname", "window_minutes": 10},
+        "severity": "high",
+
+        "mitre_tactics": ["Execution", "Persistence"],
+        "risk_scenario": "LOLBin/PowerShell execution followed by scheduled-task persistence",
+    },
+    {
+        "rule_id": "DEFEND-015",
+        "title": "Administrators group modification following shadow-copy deletion",
+        "logsource": {"category": "process_execution"},
+        "selections": {"sel_net_admin": {"FileName": "net.exe", "ProcessCommandLine": {"contains": "administrators"}}},
+        "condition": {"kind": "sequence", "selection": "sel_net_admin", "after_rule_id": "DEFEND-011", "group_by": "hostname", "window_minutes": 10},
+        "severity": "high",
+
+        "mitre_tactics": ["Impact", "Persistence"],
+        "risk_scenario": "Shadow-copy deletion followed by backdoor admin account creation",
+    },
+]
+
 def seed_rules() -> int:
+    total = 0
     for rule in AD_IDENTITY_RULES:
         upsert_rule(rule)
         get_or_create_rule_deployment(rule["rule_id"], "ad", "windows_security_log")
-    return len(AD_IDENTITY_RULES)
+        total += 1
+    for rule in DEFENDER_PROCESS_RULES:
+        upsert_rule(rule)
+        get_or_create_rule_deployment(rule["rule_id"], "defender", "microsoft_defender_for_endpoint")
+        total += 1
+    return total

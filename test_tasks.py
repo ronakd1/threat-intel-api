@@ -3,8 +3,8 @@ from datetime import datetime, timedelta, timezone
 from sqlmodel import Session, select
 from sqlalchemy import func
 from database import engine, get_or_create_connector_state
-from models import SecurityEvent
-from tasks import poll_ad_connector
+from models import SecurityEvent, NormalizedEvent
+from tasks import poll_ad_connector, poll_defender_connector
 
 BASE_TIME = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
 
@@ -51,6 +51,64 @@ def _mock_get(url, params=None, timeout=10):
         response.json.return_value = {"events": batch, "next_cursor": next_cursor}
 
     return response
+
+def _defender_event(report_id: int, time: datetime):
+    return {
+        "Timestamp": time.isoformat(),
+        "DeviceId": "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4",
+        "DeviceName": "ws-001.corp.local",
+        "ActionType": "ProcessCreated",
+        "FileName": "powershell.exe",
+        "FolderPath": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "SHA256": "0" * 64,
+        "ProcessId": 1000 + report_id,
+        "ProcessCommandLine": "powershell.exe -NoProfile -Command Get-Date",
+        "AccountDomain": "CORP",
+        "AccountName": "jane.doe",
+        "InitiatingProcessFileName": "explorer.exe",
+        "InitiatingProcessFolderPath": "C:\\Windows\\explorer.exe",
+        "InitiatingProcessCommandLine": "explorer.exe",
+        "InitiatingProcessId": 2000 + report_id,
+        "InitiatingProcessAccountName": "jane.doe",
+        "ReportId": report_id,
+    }
+
+ALL_DEFENDER_EVENTS = [_defender_event(i + 1, BASE_TIME + timedelta(minutes=i)) for i in range(3)]
+
+def _mock_defender_get(url, params=None, timeout=10):
+    response = MagicMock()
+    response.raise_for_status.return_value = None
+
+    cursor = int(params["cursor"]) if params and params.get("cursor") else 0
+    batch = ALL_DEFENDER_EVENTS[cursor:cursor + 2]
+    next_offset = cursor + len(batch)
+    next_cursor = str(next_offset) if next_offset < len(ALL_DEFENDER_EVENTS) else None
+    response.json.return_value = {"events": batch, "next_cursor": next_cursor}
+
+    return response
+
+def test_poll_defender_connector_ingests_evaluates_and_advances_cursor(clean_db):
+    with patch("connectors.requests.get", side_effect=_mock_defender_get):
+        poll_defender_connector()
+    state = get_or_create_connector_state("defender")
+    assert state.cursor == "2"
+    with Session(engine) as session:
+        raw_count = session.exec(select(func.count()).select_from(SecurityEvent)).one()
+    assert raw_count == 2
+
+def test_poll_defender_connector_does_not_duplicate_once_the_feed_is_exhausted(clean_db):
+    with patch("connectors.requests.get", side_effect=_mock_defender_get):
+        poll_defender_connector()
+        poll_defender_connector()
+        poll_defender_connector()
+
+    state = get_or_create_connector_state("defender")
+    assert state.cursor == "2"
+    with Session(engine) as session:
+        raw_count = session.exec(select(func.count()).select_from(SecurityEvent)).one()
+        normalized_count = session.exec(select(func.count()).select_from(NormalizedEvent)).one()
+    assert raw_count == 3
+    assert normalized_count == 3
 
 def test_poll_ad_connector_ingests_evaluates_and_advances_cursor(clean_db):
     with patch("connectors.requests.get", side_effect=_mock_get):

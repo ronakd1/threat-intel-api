@@ -1,5 +1,5 @@
 from celery import Celery
-from config import REDIS_URL, THREATFOX_REFRESH_MINUTES, URLHAUS_REFRESH_MINUTES, SYSMON_ADAPTER_REFRESH_MINUTES, ABUSEIPDB_BLACKLIST_REFRESH_MINUTES, MALWAREBAZAAR_REFRESH_MINUTES, SPAMHAUS_REFRESH_MINUTES, AD_CONNECTOR_REFRESH_MINUTES
+from config import REDIS_URL, THREATFOX_REFRESH_MINUTES, URLHAUS_REFRESH_MINUTES, SYSMON_ADAPTER_REFRESH_MINUTES, ABUSEIPDB_BLACKLIST_REFRESH_MINUTES, MALWAREBAZAAR_REFRESH_MINUTES, SPAMHAUS_REFRESH_MINUTES, AD_CONNECTOR_REFRESH_MINUTES, DEFENDER_CONNECTOR_REFRESH_MINUTES
 
 celery_app = Celery("tip", broker=REDIS_URL, backend=REDIS_URL, include=["tasks"])
 
@@ -31,5 +31,9 @@ celery_app.conf.beat_schedule = {
     "poll-ad-connector": {
         "task": "tasks.poll_ad_connector",
         "schedule": AD_CONNECTOR_REFRESH_MINUTES * 60,
+    },
+    "poll-defender-connector": {
+        "task": "tasks.poll_defender_connector",
+        "schedule": DEFENDER_CONNECTOR_REFRESH_MINUTES * 60,
     },
 }

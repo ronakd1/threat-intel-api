@@ -4,7 +4,7 @@ from typing import Protocol, TypedDict
 import requests
 from config import SIMULATOR_URL
 from database import upsert_identity, upsert_device, insert_security_event, insert_normalized_event, get_identity_by_username, security_event_exists
-from normalization import normalize_ad_event
+from normalization import normalize_ad_event, normalize_defender_event
 
 class EventBatch(TypedDict):
     events: list[dict]
@@ -65,6 +65,64 @@ def ingest_ad_events(events: list[dict]) -> dict:
             hostname=normalized["hostname"],
             src_ip=normalized["src_ip"],
             severity="low" if normalized["outcome"] == "success" else "medium",
+            attributes=normalized.get("attributes", {}),
+            event_time=normalized["event_time"],
+        )
+        normalized_events.append(normalized_event)
+        persisted += 1
+
+    return {"fetched": len(events), "persisted": persisted, "skipped": skipped, "normalized_events": normalized_events}
+
+class DefenderConnector:
+    source = "defender"
+
+    def fetch(self, cursor: str | None) -> EventBatch:
+        params = {"cursor": cursor} if cursor else {}
+        response = requests.get(f"{SIMULATOR_URL}/sim/defender/events", params=params, timeout=10)
+        response.raise_for_status()
+        data = response.json()
+        return {"events": data["events"], "next_cursor": data["next_cursor"]}
+
+def _external_defender_event_id(raw_event: dict) -> str:
+    fingerprint = f"{raw_event['DeviceId']}:{raw_event['ReportId']}:{raw_event['Timestamp']}"
+    return hashlib.sha256(fingerprint.encode()).hexdigest()
+
+def ingest_defender_events(events: list[dict]) -> dict:
+    persisted = 0
+    skipped = 0
+    normalized_events = []
+
+    for event in events:
+        try:
+            normalized = normalize_defender_event(event)
+            external_event_id = _external_defender_event_id(event)
+        except (KeyError, TypeError, ValueError):
+            skipped += 1
+            continue
+
+        if security_event_exists("defender", external_event_id):
+            continue
+
+        raw_event = insert_security_event(
+            source="defender",
+            external_event_id=external_event_id,
+            occurred_at=normalized["event_time"],
+            event_type="process_creation",
+            hostname=event.get("DeviceName"),
+            payload=event,
+        )
+
+        identity = get_identity_by_username(normalized["username"])
+        normalized_event = insert_normalized_event(
+            raw_event_id=raw_event.id,
+            source="defender",
+            category=normalized["category"],
+            action=normalized["action"],
+            outcome=normalized["outcome"],
+            identity_id=identity.id if identity else None,
+            hostname=normalized["hostname"],
+            src_ip=None,
+            severity="low",
             attributes=normalized.get("attributes", {}),
             event_time=normalized["event_time"],
         )

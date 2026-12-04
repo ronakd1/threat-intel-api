@@ -5,6 +5,7 @@ from sqlalchemy import func, nullslast
 from config import DATABASE_URL
 from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass
+import json
 
 engine = create_engine(DATABASE_URL)
 
@@ -688,6 +689,19 @@ def list_enabled_rules():
         statement = select(Rule).where(Rule.enabled == True)
         return session.exec(statement).all()
 
+def _attribute_text(value):
+    return value if isinstance(value, str) else json.dumps(value)
+
+# attributes is JSONB so ->> gives text; compare against the value's JSON text form, else ints (LogonType etc) hit "text = integer"
+def _selection_filter(field: str, expected):
+    is_attribute = not hasattr(NormalizedEvent, field)
+    column = NormalizedEvent.attributes[field].astext if is_attribute else getattr(NormalizedEvent, field)
+    if isinstance(expected, dict) and "contains" in expected:
+        return func.lower(column).contains(expected["contains"].lower(), autoescape=True)
+    if isinstance(expected, list):
+        return column.in_([_attribute_text(v) for v in expected] if is_attribute else expected)
+    return column == (_attribute_text(expected) if is_attribute else expected)
+
 def get_normalized_events_matching(selection: dict, group_by: str, group_value, window_start, window_end, category: str | None = None):
     with Session(engine) as session:
         statement = select(NormalizedEvent).where(
@@ -698,26 +712,18 @@ def get_normalized_events_matching(selection: dict, group_by: str, group_value, 
         if category is not None:
             statement = statement.where(NormalizedEvent.category == category)
         for field, expected in selection.items():
-            column = getattr(NormalizedEvent, field)
-            if isinstance(expected, list):
-                statement = statement.where(column.in_(expected))
-            else:
-                statement = statement.where(column == expected)
+            statement = statement.where(_selection_filter(field, expected))
 
         return session.exec(statement).all()
 
 def get_correlated_event(selection: dict, correlation_field: str, correlation_value: str, before_time):
     with Session(engine) as session:
         statement = select(NormalizedEvent).where(
-            NormalizedEvent.attributes[correlation_field].astext == correlation_value,
+            NormalizedEvent.attributes[correlation_field].astext == _attribute_text(correlation_value),
             NormalizedEvent.event_time < before_time,
         )
         for field, expected in selection.items():
-            column = getattr(NormalizedEvent, field)
-            if isinstance(expected, list):
-                statement = statement.where(column.in_(expected))
-            else:
-                statement = statement.where(column == expected)
+            statement = statement.where(_selection_filter(field, expected))
         statement = statement.order_by(NormalizedEvent.event_time.desc())
 
         return session.exec(statement).first()
