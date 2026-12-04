@@ -13,7 +13,7 @@ REQUIRED_EVENTDATA_FIELDS = [
 ]
 
 def test_generate_benign_ad_events_payloads_reference_real_identities_and_devices():
-    identities, devices = generate_inventory(42)
+    identities, devices, _ = generate_inventory(42)
     usernames = {i["username"] for i in identities}
     hostnames = {d["hostname"] for d in devices}
 
@@ -27,7 +27,7 @@ def test_generate_benign_ad_events_payloads_reference_real_identities_and_device
             assert event["EventData"]["WorkstationName"] in hostnames
 
 def test_generate_benign_ad_events_same_seed_is_reproducible():
-    identities, devices = generate_inventory(42)
+    identities, devices, _ = generate_inventory(42)
 
     first = generate_benign_ad_events(42, identities, devices, count=50, start_time=START_TIME)
     second = generate_benign_ad_events(42, identities, devices, count=50, start_time=START_TIME)
@@ -35,7 +35,7 @@ def test_generate_benign_ad_events_same_seed_is_reproducible():
     assert first == second
 
 def test_generate_benign_ad_events_never_has_more_than_two_consecutive_failures_per_account():
-    identities, devices = generate_inventory(42)
+    identities, devices, _ = generate_inventory(42)
     events = generate_benign_ad_events(42, identities, devices, count=200, start_time=START_TIME)
 
     consecutive_failures = {}
@@ -57,7 +57,7 @@ def test_fixture_failure_template_has_every_required_field_present_and_nonempty(
         assert event_data[field] not in (None, "")
 
 def test_inject_failed_login_burst_scenario_produces_burst_then_success_for_one_user():
-    identities, devices = generate_inventory(42)
+    identities, devices, _ = generate_inventory(42)
     events = generate_benign_ad_events(42, identities, devices, count=30, start_time=START_TIME)
 
     injected = inject_failed_login_burst_scenario(events, seed=42, identities=identities, devices=devices, at_index=15)
@@ -72,7 +72,7 @@ def test_inject_failed_login_burst_scenario_produces_burst_then_success_for_one_
     assert all(e["EventData"]["TargetUserName"] == target_user for e in new_events)
 
 def test_inject_failed_login_burst_scenario_keeps_one_consistent_source_ip():
-    identities, devices = generate_inventory(42)
+    identities, devices, _ = generate_inventory(42)
     events = generate_benign_ad_events(42, identities, devices, count=30, start_time=START_TIME)
 
     injected = inject_failed_login_burst_scenario(events, seed=42, identities=identities, devices=devices, at_index=15)
@@ -82,7 +82,7 @@ def test_inject_failed_login_burst_scenario_keeps_one_consistent_source_ip():
     assert len(ips) == 1
 
 def test_inject_failed_login_burst_scenario_is_a_pure_insert():
-    identities, devices = generate_inventory(42)
+    identities, devices, _ = generate_inventory(42)
     events = generate_benign_ad_events(42, identities, devices, count=30, start_time=START_TIME)
 
     injected = inject_failed_login_burst_scenario(events, seed=42, identities=identities, devices=devices, at_index=15)
@@ -92,7 +92,7 @@ def test_inject_failed_login_burst_scenario_is_a_pure_insert():
     assert injected[22:] == events[16:]
 
 def test_generate_benign_ad_events_4624_has_target_logon_id_4625_does_not():
-    identities, devices = generate_inventory(42)
+    identities, devices, _ = generate_inventory(42)
     events = generate_benign_ad_events(42, identities, devices, count=200, start_time=START_TIME)
 
     for event in events:
@@ -102,7 +102,7 @@ def test_generate_benign_ad_events_4624_has_target_logon_id_4625_does_not():
             assert "TargetLogonId" not in event["EventData"]
 
 def test_generate_benign_ad_events_most_logons_get_a_paired_logoff():
-    identities, devices = generate_inventory(42)
+    identities, devices, _ = generate_inventory(42)
     events = generate_benign_ad_events(42, identities, devices, count=200, start_time=START_TIME)
 
     logon_ids = [e["EventData"]["TargetLogonId"] for e in events if e["EventID"] == 4624]
@@ -112,7 +112,7 @@ def test_generate_benign_ad_events_most_logons_get_a_paired_logoff():
     assert paired / len(logon_ids) >= 0.70
 
 def test_generate_benign_password_change_events_only_produces_4723_or_4724():
-    identities, devices = generate_inventory(42)
+    identities, devices, _ = generate_inventory(42)
     usernames = {i["username"] for i in identities}
 
     events = generate_benign_password_change_events(42, identities, count=50, start_time=START_TIME)
@@ -124,7 +124,7 @@ def test_generate_benign_password_change_events_only_produces_4723_or_4724():
         assert event["EventData"]["SubjectUserName"] in usernames
 
 def test_generate_benign_password_change_events_4723_is_always_self_change():
-    identities, devices = generate_inventory(42)
+    identities, devices, _ = generate_inventory(42)
 
     events = generate_benign_password_change_events(42, identities, count=200, start_time=START_TIME)
 
@@ -133,7 +133,7 @@ def test_generate_benign_password_change_events_4723_is_always_self_change():
             assert event["EventData"]["SubjectUserName"] == event["EventData"]["TargetUserName"]
 
 def test_inject_mass_password_reset_scenario_produces_two_resets_for_one_target():
-    identities, devices = generate_inventory(42)
+    identities, devices, _ = generate_inventory(42)
     events = generate_benign_ad_events(42, identities, devices, count=30, start_time=START_TIME)
 
     injected = inject_mass_password_reset_scenario(events, seed=42, identities=identities, at_index=15)
@@ -151,7 +151,7 @@ def test_inject_mass_password_reset_scenario_produces_two_resets_for_one_target(
     assert injected[18:] == events[16:]
 
 def test_generate_benign_group_membership_events_never_targets_sensitive_group():
-    identities, devices = generate_inventory(42)
+    identities, devices, _ = generate_inventory(42)
 
     events = generate_benign_group_membership_events(42, identities, count=50, start_time=START_TIME)
 
@@ -161,7 +161,7 @@ def test_generate_benign_group_membership_events_never_targets_sensitive_group()
         assert event["EventData"]["TargetUserName"] not in SENSITIVE_GROUPS
 
 def test_generate_benign_group_membership_events_member_is_a_real_identity():
-    identities, devices = generate_inventory(42)
+    identities, devices, _ = generate_inventory(42)
     usernames = {i["username"] for i in identities}
 
     events = generate_benign_group_membership_events(42, identities, count=50, start_time=START_TIME)
@@ -170,7 +170,7 @@ def test_generate_benign_group_membership_events_member_is_a_real_identity():
         assert event["EventData"]["MemberName"] in usernames
 
 def test_inject_privilege_escalation_scenario_targets_sensitive_group():
-    identities, devices = generate_inventory(42)
+    identities, devices, _ = generate_inventory(42)
     events = generate_benign_ad_events(42, identities, devices, count=30, start_time=START_TIME)
 
     injected = inject_privilege_escalation_scenario(events, seed=42, identities=identities, at_index=15)
@@ -183,7 +183,7 @@ def test_inject_privilege_escalation_scenario_targets_sensitive_group():
     assert injected[17:] == events[16:]
 
 def test_inject_long_session_scenario_shares_logon_id_and_identity():
-    identities, devices = generate_inventory(42)
+    identities, devices, _ = generate_inventory(42)
     events = generate_benign_ad_events(42, identities, devices, count=30, start_time=START_TIME)
 
     injected = inject_long_session_scenario(events, seed=42, identities=identities, devices=devices, at_index=15)
@@ -196,7 +196,7 @@ def test_inject_long_session_scenario_shares_logon_id_and_identity():
     assert new_events[0]["EventData"]["TargetUserName"] == new_events[1]["EventData"]["TargetUserName"]
 
 def test_inject_long_session_scenario_gap_matches_duration_minutes():
-    identities, devices = generate_inventory(42)
+    identities, devices, _ = generate_inventory(42)
     events = generate_benign_ad_events(42, identities, devices, count=30, start_time=START_TIME)
 
     injected = inject_long_session_scenario(events, seed=42, identities=identities, devices=devices, at_index=15, duration_minutes=600)

@@ -7,7 +7,7 @@ from simulator.defender_events import generate_benign_defender_events, inject_lo
 
 app = FastAPI()
 
-IDENTITIES, DEVICES = generate_inventory(SIMULATOR_SEED)
+IDENTITIES, DEVICES, LEASES = generate_inventory(SIMULATOR_SEED)
 AD_EVENTS = generate_benign_ad_events(SIMULATOR_SEED, IDENTITIES, DEVICES, count=1000, start_time=datetime(2026, 1, 1, tzinfo=timezone.utc))
 DEFENDER_EVENTS = generate_benign_defender_events(SIMULATOR_SEED, IDENTITIES, DEVICES, count=1000, start_time=datetime(2026, 1, 1, tzinfo=timezone.utc))
 
@@ -17,7 +17,7 @@ if SIMULATOR_INJECT_SCENARIO_AT is not None:
 
 @app.get("/sim/ad/inventory")
 def get_inventory():
-    return {"identities": IDENTITIES, "devices": DEVICES}
+    return {"identities": IDENTITIES, "devices": DEVICES, "leases": LEASES}
 
 @app.get("/sim/ad/events")
 def get_events(cursor: str | None = None, limit: int = 100):

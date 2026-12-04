@@ -2,7 +2,7 @@ from unittest.mock import patch, MagicMock
 from datetime import datetime, timezone
 from sqlmodel import Session, select, func
 from database import upsert_identity, upsert_device, upsert_dhcp_lease, get_device_by_mac, get_device_by_ip_at_time, engine
-from models import Identity, SecurityEvent, NormalizedEvent
+from models import Identity, SecurityEvent, NormalizedEvent, Device, DHCPLease
 from connectors import sync_ad_inventory, ingest_ad_events, ingest_defender_events
 
 def test_upsert_identity_creates_then_updates(clean_db):
@@ -65,6 +65,27 @@ def test_sync_ad_inventory_persists_identities_and_devices(clean_db):
 
     assert result == {"identities": 1, "devices": 1}
     mock_get.assert_called_once()
+
+def test_sync_ad_inventory_persists_mac_owner_and_leases(clean_db):
+    mock_response = MagicMock()
+    mock_response.json.return_value = {
+        "identities": [{"external_id": "user-001", "username": "jane.doe", "display_name": "Jane Doe"}],
+        "devices": [{"external_id": "device-001", "hostname": "ws-001", "device_type": "workstation", "mac_address": "aa:bb:cc:dd:ee:01", "primary_identity_id": "user-001", "ip": "10.20.1.1"}],
+        "leases": [{"mac": "aa:bb:cc:dd:ee:01", "ip": "10.20.1.1", "leased_at": "2026-01-01T00:00:00+00:00", "expires_at": "2027-01-01T00:00:00+00:00"}],
+    }
+    mock_response.raise_for_status.return_value = None
+
+    with patch("connectors.requests.get", return_value=mock_response):
+        sync_ad_inventory()
+
+    with Session(engine) as session:
+        device = session.exec(select(Device).where(Device.external_id == "device-001")).first()
+    assert device.mac_address == "aa:bb:cc:dd:ee:01"
+    assert device.primary_identity_id is not None
+
+    with Session(engine) as session:
+        lease_count = session.exec(select(func.count()).select_from(DHCPLease)).one()
+    assert lease_count == 1
 
 def test_sync_ad_inventory_is_idempotent_on_repeat_call(clean_db):
     mock_response = MagicMock()

@@ -1,9 +1,10 @@
 import hashlib
 import json
+from datetime import datetime
 from typing import Protocol, TypedDict
 import requests
 from config import SIMULATOR_URL
-from database import upsert_identity, upsert_device, insert_security_event, insert_normalized_event, get_identity_by_username, security_event_exists
+from database import upsert_identity, upsert_device, upsert_dhcp_lease, insert_security_event, insert_normalized_event, get_identity_by_username, get_identity_by_external_id, security_event_exists
 from normalization import normalize_ad_event, normalize_defender_event
 
 class EventBatch(TypedDict):
@@ -139,6 +140,10 @@ def sync_ad_inventory():
     for identity in data["identities"]:
         upsert_identity(identity["external_id"], identity["username"], identity["display_name"])
     for device in data["devices"]:
-        upsert_device(device["external_id"], device["hostname"], device["device_type"])
+        primary_identity_id = device.get("primary_identity_id")
+        identity = get_identity_by_external_id(primary_identity_id) if primary_identity_id else None
+        upsert_device(device["external_id"], device["hostname"], device["device_type"], mac_address=device.get("mac_address"), primary_identity_id=identity.id if identity else None)
+    for lease in data.get("leases", []):
+        upsert_dhcp_lease(lease["mac"], lease["ip"], datetime.fromisoformat(lease["leased_at"]), datetime.fromisoformat(lease["expires_at"]))
 
     return {"identities": len(data["identities"]), "devices": len(data["devices"])}

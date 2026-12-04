@@ -14,7 +14,7 @@ SEED = 42
 START_TIME = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
 def test_rule_engine_against_realistic_ad_replay(clean_db):
-    identities, devices = generate_inventory(SEED)
+    identities, devices, _ = generate_inventory(SEED)
     for identity in identities:
         upsert_identity(identity["external_id"], identity["username"], identity["display_name"])
     for device in devices:
@@ -72,7 +72,7 @@ def _build_burst_event(template: dict, identity: dict, device: dict, time, file_
     return event
 
 def test_defender_rule_engine_against_realistic_process_replay(clean_db):
-    identities, devices = generate_inventory(SEED)
+    identities, devices, _ = generate_inventory(SEED)
     for identity in identities:
         upsert_identity(identity["external_id"], identity["username"], identity["display_name"])
     for device in devices:

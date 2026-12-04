@@ -467,6 +467,11 @@ def get_identity_by_username(username: str):
         statement = select(Identity).where(Identity.username == username)
         return session.exec(statement).first()
 
+def get_identity_by_external_id(external_id: str):
+    with Session(engine) as session:
+        statement = select(Identity).where(Identity.external_id == external_id)
+        return session.exec(statement).first()
+
 def get_or_create_rule_deployment(rule_id: str, source: str, technology: str):
     with Session(engine) as session:
         statement = select(RuleDeployment).where(
