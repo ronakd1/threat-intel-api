@@ -1,10 +1,24 @@
 from sqlmodel import create_engine
-from models import User, Source, Indicator, Observation, SecurityEvent, Match, Alert, Relationship, AuditLog
+from models import User, Source, Indicator, Observation, SecurityEvent, Match, Alert, Relationship, AuditLog, Identity, Device, NormalizedEvent, ConnectorState, Rule, Finding, Incident, IncidentFinding, RuleDeployment
 from sqlmodel import Session, select
+from sqlalchemy import func, nullslast
 from config import DATABASE_URL
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from dataclasses import dataclass
 
 engine = create_engine(DATABASE_URL)
+
+@dataclass
+class IndicatorFinding:
+    id: int
+    type: str
+    canonical_value: str
+    risk_score: int | None
+    first_seen: datetime
+    last_seen: datetime
+    latest_source: str | None
+    latest_verdict: str | None
+    latest_confidence: float | None
 
 def get_or_create_source(name: str):
     with Session(engine) as session:
@@ -72,13 +86,64 @@ def insert_observation(indicator_id: int, source_id: int, fingerprint: str, verd
         session.refresh(observation)
         return observation
 
-def list_indicators(type: str | None = None, limit: int = 50, offset: int = 0):
+def list_indicators(type: str | None = None, q: str | None = None, limit: int = 50, offset: int = 0):
     with Session(engine) as session:
         statement = select(Indicator)
         if type:
             statement = statement.where(Indicator.type == type)
+        if q:
+            statement = statement.where(Indicator.canonical_value.ilike(f"%{q}%"))
         statement = statement.offset(offset).limit(limit)
         return session.exec(statement).all()
+
+def list_indicator_findings(sort: str, since_hours: int, limit: int = 10, type: str | None = None, q: str | None = None):
+    with Session(engine) as session:
+        latest_observed = (
+            select(Observation.indicator_id, func.max(Observation.observed_at).label("max_observed_at"))
+            .group_by(Observation.indicator_id)
+            .subquery()
+        )
+
+        statement = (
+            select(Indicator, Observation.verdict, Observation.confidence, Source.name)
+            .join(latest_observed, latest_observed.c.indicator_id == Indicator.id, isouter=True)
+            .join(
+                Observation,
+                (Observation.indicator_id == latest_observed.c.indicator_id)
+                & (Observation.observed_at == latest_observed.c.max_observed_at),
+                isouter=True,
+            )
+            .join(Source, Source.id == Observation.source_id, isouter=True)
+        )
+
+        if type:
+            statement = statement.where(Indicator.type == type)
+        if q:
+            statement = statement.where(Indicator.canonical_value.ilike(f"%{q}%"))
+
+        cutoff = datetime.now(timezone.utc) - timedelta(hours=since_hours)
+        if sort == "risk":
+            statement = statement.where(Indicator.last_seen >= cutoff).order_by(nullslast(Indicator.risk_score.desc()))
+        else:
+            statement = statement.where(Indicator.first_seen >= cutoff).order_by(Indicator.first_seen.desc())
+
+        statement = statement.limit(limit)
+        rows = session.exec(statement).all()
+
+        return [
+            IndicatorFinding(
+                id=indicator.id,
+                type=indicator.type,
+                canonical_value=indicator.canonical_value,
+                risk_score=indicator.risk_score,
+                first_seen=indicator.first_seen,
+                last_seen=indicator.last_seen,
+                latest_source=source_name,
+                latest_verdict=verdict,
+                latest_confidence=confidence,
+            )
+            for indicator, verdict, confidence, source_name in rows
+        ]
 
 def find_indicator(type: str, canonical_value: str):
     with Session(engine) as session:
@@ -108,6 +173,11 @@ def update_indicator_risk_score(indicator_id: int, risk_score: int | None, score
         session.commit()
         session.refresh(indicator)
         return indicator
+
+def security_event_exists(source: str, external_event_id: str) -> bool:
+    with Session(engine) as session:
+        statement = select(SecurityEvent.id).where(SecurityEvent.source == source, SecurityEvent.external_event_id == external_event_id)
+        return session.exec(statement).first() is not None
 
 def insert_security_event(source: str, external_event_id: str, occurred_at, event_type: str, hostname: str | None, payload: dict):
     with Session(engine) as session:
@@ -261,3 +331,449 @@ def list_users():
     with Session(engine) as session:
         statement = select(User)
         return session.exec(statement).all()
+
+def count_indicators():
+    with Session(engine) as session:
+        return session.exec(select(func.count()).select_from(Indicator)).one()
+
+def count_open_alerts():
+    with Session(engine) as session:
+        statement = select(func.count()).select_from(Alert).where(Alert.status == "open")
+        return session.exec(statement).one()
+
+def upsert_identity(external_id: str, username: str, display_name: str):
+    with Session(engine) as session:
+        statement = select(Identity).where(Identity.external_id == external_id)
+        identity = session.exec(statement).first()
+        if identity:
+            identity.username = username
+            identity.display_name = display_name
+            session.add(identity)
+            session.commit()
+            session.refresh(identity)
+            return identity
+
+        identity = Identity(external_id=external_id, username=username, display_name=display_name)
+        session.add(identity)
+        session.commit()
+        session.refresh(identity)
+        return identity
+
+def upsert_device(external_id: str, hostname: str, device_type: str):
+    with Session(engine) as session:
+        statement = select(Device).where(Device.external_id == external_id)
+        device = session.exec(statement).first()
+        if device:
+            device.hostname = hostname
+            device.device_type = device_type
+            session.add(device)
+            session.commit()
+            session.refresh(device)
+            return device
+
+        device = Device(external_id=external_id, hostname=hostname, device_type=device_type)
+        session.add(device)
+        session.commit()
+        session.refresh(device)
+        return device
+
+def get_or_create_connector_state(source: str):
+    with Session(engine) as session:
+        statement = select(ConnectorState).where(ConnectorState.source == source)
+        state = session.exec(statement).first()
+        if state:
+            return state
+
+        state = ConnectorState(source=source)
+        session.add(state)
+        session.commit()
+        session.refresh(state)
+        return state
+
+def update_connector_cursor(source: str, cursor: str | None):
+    with Session(engine) as session:
+        statement = select(ConnectorState).where(ConnectorState.source == source)
+        state = session.exec(statement).first()
+        state.cursor = cursor
+        state.last_polled_at = datetime.now(timezone.utc)
+        session.add(state)
+        session.commit()
+        session.refresh(state)
+        return state
+
+def insert_normalized_event(raw_event_id: int, source: str, category: str, action: str, outcome: str, identity_id: int | None = None, device_id: int | None = None, hostname: str | None = None, src_ip: str | None = None, dst_ip: str | None = None, severity: str | None = None, attributes: dict | None = None, event_time=None):
+    with Session(engine) as session:
+        statement = select(NormalizedEvent).where(NormalizedEvent.raw_event_id == raw_event_id)
+        existing = session.exec(statement).first()
+        if existing:
+            return existing
+
+        normalized_event = NormalizedEvent(
+            raw_event_id=raw_event_id,
+            source=source,
+            category=category,
+            action=action,
+            outcome=outcome,
+            identity_id=identity_id,
+            device_id=device_id,
+            hostname=hostname,
+            src_ip=src_ip,
+            dst_ip=dst_ip,
+            severity=severity,
+            attributes=attributes or {},
+            event_time=event_time,
+        )
+        session.add(normalized_event)
+        session.commit()
+        session.refresh(normalized_event)
+        return normalized_event
+
+def get_identity_by_username(username: str):
+    with Session(engine) as session:
+        statement = select(Identity).where(Identity.username == username)
+        return session.exec(statement).first()
+
+def get_or_create_rule_deployment(rule_id: str, source: str, technology: str):
+    with Session(engine) as session:
+        statement = select(RuleDeployment).where(
+            RuleDeployment.rule_id == rule_id,
+            RuleDeployment.source == source,
+            RuleDeployment.technology == technology,
+        )
+        existing = session.exec(statement).first()
+        if existing:
+            return existing
+
+        deployment = RuleDeployment(rule_id=rule_id, source=source, technology=technology)
+        session.add(deployment)
+        session.commit()
+        session.refresh(deployment)
+        return deployment
+
+def upsert_rule(rule: dict):
+    with Session(engine) as session:
+        statement = select(Rule).where(Rule.rule_id == rule["rule_id"])
+        existing = session.exec(statement).first()
+        if existing:
+            existing.title = rule["title"]
+            existing.logsource = rule["logsource"]
+            existing.selections = rule["selections"]
+            existing.condition = rule["condition"]
+            existing.severity = rule["severity"]
+            existing.enabled = rule.get("enabled", True)
+            existing.mitre_tactics = rule.get("mitre_tactics", [])
+            existing.risk_scenario = rule.get("risk_scenario")
+            session.add(existing)
+            session.commit()
+            session.refresh(existing)
+            return existing
+
+        new_rule = Rule(
+            rule_id=rule["rule_id"],
+            title=rule["title"],
+            logsource=rule["logsource"],
+            selections=rule["selections"],
+            condition=rule["condition"],
+            severity=rule["severity"],
+            enabled=rule.get("enabled", True),
+            mitre_tactics=rule.get("mitre_tactics", []),
+            risk_scenario=rule.get("risk_scenario"),
+        )
+        session.add(new_rule)
+        session.commit()
+        session.refresh(new_rule)
+        return new_rule
+
+def list_rules(severity: str | None = None, mitre_tactic: str | None = None, risk_scenario: str | None = None, source: str | None = None):
+    with Session(engine) as session:
+        statement = select(Rule)
+        if severity:
+            statement = statement.where(Rule.severity == severity)
+        if risk_scenario:
+            statement = statement.where(Rule.risk_scenario == risk_scenario)
+        if source:
+            statement = statement.join(RuleDeployment, RuleDeployment.rule_id == Rule.rule_id).where(RuleDeployment.source == source).distinct()
+        statement = statement.order_by(Rule.rule_id)
+
+        rules = session.exec(statement).all()
+
+        if mitre_tactic:
+            rules = [r for r in rules if mitre_tactic in r.mitre_tactics]
+
+        return rules
+
+def get_rule_with_deployments(rule_id: str):
+    with Session(engine) as session:
+        rule = session.exec(select(Rule).where(Rule.rule_id == rule_id)).first()
+        if not rule:
+            return None
+
+        deployments = session.exec(select(RuleDeployment).where(RuleDeployment.rule_id == rule_id)).all()
+        return rule, deployments
+
+def create_rule(rule: dict):
+    with Session(engine) as session:
+        existing = session.exec(select(Rule).where(Rule.rule_id == rule["rule_id"])).first()
+        if existing:
+            raise ValueError(f"rule {rule['rule_id']} already exists")
+
+        new_rule = Rule(
+            rule_id=rule["rule_id"],
+            title=rule["title"],
+            logsource=rule["logsource"],
+            selections=rule["selections"],
+            condition=rule["condition"],
+            severity=rule["severity"],
+            enabled=rule.get("enabled", True),
+            mitre_tactics=rule.get("mitre_tactics", []),
+            risk_scenario=rule.get("risk_scenario"),
+        )
+        session.add(new_rule)
+        session.commit()
+        session.refresh(new_rule)
+        return new_rule
+
+RULE_LOGIC_FIELDS = ("logsource", "selections", "condition")
+
+def update_rule(rule_id: str, changes: dict):
+    with Session(engine) as session:
+        rule = session.exec(select(Rule).where(Rule.rule_id == rule_id)).first()
+        if not rule:
+            raise ValueError(f"rule {rule_id} not found")
+
+        for field, value in changes.items():
+            setattr(rule, field, value)
+
+        if any(field in changes for field in RULE_LOGIC_FIELDS):
+            rule.version += 1
+
+        session.add(rule)
+        session.commit()
+        session.refresh(rule)
+        return rule
+
+def toggle_rule_deployment(rule_id: str, deployment_id: int, enabled: bool):
+    with Session(engine) as session:
+        deployment = session.get(RuleDeployment, deployment_id)
+        if not deployment or deployment.rule_id != rule_id:
+            raise ValueError(f"deployment {deployment_id} not found for rule {rule_id}")
+
+        deployment.enabled = enabled
+        session.add(deployment)
+        session.commit()
+        session.refresh(deployment)
+        return deployment
+
+VALID_INCIDENT_STATUSES = {"open", "investigating", "resolved"}
+
+def list_incidents(status: str | None = None, severity: str | None = None):
+    with Session(engine) as session:
+        statement = select(Incident).order_by(Incident.last_seen.desc())
+        if status:
+            statement = statement.where(Incident.status == status)
+        incidents = session.exec(statement).all()
+
+        if severity:
+            filtered = []
+            for incident in incidents:
+                findings = session.exec(
+                    select(Finding).join(IncidentFinding, IncidentFinding.finding_id == Finding.id).where(IncidentFinding.incident_id == incident.id)
+                ).all()
+                if any(f.severity == severity for f in findings):
+                    filtered.append(incident)
+            incidents = filtered
+
+        return incidents
+
+def get_incident_detail(incident_id: int):
+    with Session(engine) as session:
+        incident = session.get(Incident, incident_id)
+        findings = session.exec(
+            select(Finding)
+            .join(IncidentFinding, IncidentFinding.finding_id == Finding.id)
+            .where(IncidentFinding.incident_id == incident_id)
+            .order_by(Finding.occurred_at)
+        ).all()
+        return {"incident": incident, "findings": findings}
+
+def update_incident_status(incident_id: int, status: str):
+    if status not in VALID_INCIDENT_STATUSES:
+        raise ValueError(f"invalid incident status: {status}")
+
+    with Session(engine) as session:
+        incident = session.get(Incident, incident_id)
+        if not incident:
+            raise ValueError(f"incident {incident_id} not found")
+
+        incident.status = status
+        session.add(incident)
+        session.commit()
+        session.refresh(incident)
+        return incident
+
+def update_incident_assignee(incident_id: int, user_id: int | None):
+    with Session(engine) as session:
+        incident = session.get(Incident, incident_id)
+        if not incident:
+            raise ValueError(f"incident {incident_id} not found")
+
+        if user_id is not None and not session.get(User, user_id):
+            raise ValueError(f"user {user_id} not found")
+
+        incident.assigned_user_id = user_id
+        session.add(incident)
+        session.commit()
+        session.refresh(incident)
+        return incident
+
+def list_unlinked_findings():
+    with Session(engine) as session:
+        linked_ids = select(IncidentFinding.finding_id)
+        statement = select(Finding).where(Finding.id.not_in(linked_ids)).order_by(Finding.occurred_at.desc())
+        return session.exec(statement).all()
+
+def list_normalized_events(severity: str | None = None, outcome: str | None = None, identity_id: int | None = None, limit: int = 50, offset: int = 0):
+    with Session(engine) as session:
+        finding_id_by_event_id = {}
+        for finding in session.exec(select(Finding)).all():
+            for event_id in finding.evidence_event_ids:
+                finding_id_by_event_id.setdefault(event_id, finding.id)
+
+        statement = select(NormalizedEvent)
+        if outcome:
+            statement = statement.where(NormalizedEvent.outcome == outcome)
+        if identity_id is not None:
+            statement = statement.where(NormalizedEvent.identity_id == identity_id)
+        statement = statement.order_by(NormalizedEvent.event_time.desc())
+
+        results = []
+        for event in session.exec(statement).all():
+            finding_id = finding_id_by_event_id.get(event.id)
+            effective_severity = "high" if finding_id else (event.severity or "low")
+            results.append({
+                "id": event.id,
+                "source": event.source,
+                "category": event.category,
+                "action": event.action,
+                "outcome": event.outcome,
+                "identity_id": event.identity_id,
+                "device_id": event.device_id,
+                "hostname": event.hostname,
+                "src_ip": event.src_ip,
+                "dst_ip": event.dst_ip,
+                "severity": effective_severity,
+                "finding_id": finding_id,
+                "event_time": event.event_time,
+            })
+
+        if severity:
+            results = [r for r in results if r["severity"] == severity]
+
+        return results[offset:offset + limit]
+
+def list_distinct_mitre_tactics():
+    with Session(engine) as session:
+        rules = session.exec(select(Rule)).all()
+        tactics = {tactic for rule in rules for tactic in rule.mitre_tactics}
+        return sorted(tactics)
+
+def list_distinct_risk_scenarios():
+    with Session(engine) as session:
+        rules = session.exec(select(Rule)).all()
+        scenarios = {rule.risk_scenario for rule in rules if rule.risk_scenario}
+        return sorted(scenarios)
+
+def list_enabled_rules():
+    with Session(engine) as session:
+        statement = select(Rule).where(Rule.enabled == True)
+        return session.exec(statement).all()
+
+def get_normalized_events_matching(selection: dict, group_by: str, group_value, window_start, window_end, category: str | None = None):
+    with Session(engine) as session:
+        statement = select(NormalizedEvent).where(
+            getattr(NormalizedEvent, group_by) == group_value,
+            NormalizedEvent.event_time >= window_start,
+            NormalizedEvent.event_time <= window_end,
+        )
+        if category is not None:
+            statement = statement.where(NormalizedEvent.category == category)
+        for field, expected in selection.items():
+            column = getattr(NormalizedEvent, field)
+            if isinstance(expected, list):
+                statement = statement.where(column.in_(expected))
+            else:
+                statement = statement.where(column == expected)
+
+        return session.exec(statement).all()
+
+def get_correlated_event(selection: dict, correlation_field: str, correlation_value: str, before_time):
+    with Session(engine) as session:
+        statement = select(NormalizedEvent).where(
+            NormalizedEvent.attributes[correlation_field].astext == correlation_value,
+            NormalizedEvent.event_time < before_time,
+        )
+        for field, expected in selection.items():
+            column = getattr(NormalizedEvent, field)
+            if isinstance(expected, list):
+                statement = statement.where(column.in_(expected))
+            else:
+                statement = statement.where(column == expected)
+        statement = statement.order_by(NormalizedEvent.event_time.desc())
+
+        return session.exec(statement).first()
+
+def get_recent_finding(after_rule_id: str, group_by: str, group_value, window_start, window_end):
+    with Session(engine) as session:
+        statement = (
+            select(Finding)
+            .where(
+                Finding.rule_id == after_rule_id,
+                getattr(Finding, group_by) == group_value,
+                Finding.occurred_at >= window_start,
+                Finding.occurred_at <= window_end,
+            )
+            .order_by(Finding.occurred_at.desc())
+        )
+        return session.exec(statement).first()
+
+def insert_finding(rule_id: str, rule_version: int, severity: str, evidence_event_ids: list, explanation: str, occurred_at, identity_id: int | None = None, device_id: int | None = None, src_ip: str | None = None, hostname: str | None = None):
+    with Session(engine) as session:
+        finding = Finding(
+            rule_id=rule_id,
+            rule_version=rule_version,
+            severity=severity,
+            identity_id=identity_id,
+            device_id=device_id,
+            src_ip=src_ip,
+            hostname=hostname,
+            evidence_event_ids=evidence_event_ids,
+            explanation=explanation,
+            occurred_at=occurred_at,
+        )
+        session.add(finding)
+        session.commit()
+        session.refresh(finding)
+        return finding
+
+def create_or_update_incident(prior_finding_id: int, new_finding_id: int, title: str, occurred_at):
+    with Session(engine) as session:
+        existing_link = session.exec(select(IncidentFinding).where(IncidentFinding.finding_id == prior_finding_id)).first()
+
+        if existing_link:
+            incident = session.get(Incident, existing_link.incident_id)
+            incident.last_seen = occurred_at
+            session.add(incident)
+            session.commit()
+            session.refresh(incident)
+        else:
+            incident = Incident(title=title, first_seen=occurred_at, last_seen=occurred_at)
+            session.add(incident)
+            session.commit()
+            session.refresh(incident)
+            session.add(IncidentFinding(incident_id=incident.id, finding_id=prior_finding_id))
+            session.commit()
+
+        session.add(IncidentFinding(incident_id=incident.id, finding_id=new_finding_id))
+        session.commit()
+        session.refresh(incident)
+        return incident

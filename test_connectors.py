@@ -1,0 +1,178 @@
+from unittest.mock import patch, MagicMock
+from sqlmodel import Session, select, func
+from database import upsert_identity, upsert_device, engine
+from models import Identity, SecurityEvent, NormalizedEvent
+from connectors import sync_ad_inventory, ingest_ad_events
+
+def test_upsert_identity_creates_then_updates(clean_db):
+    first = upsert_identity("user-001", "jane.doe", "Jane Doe")
+    assert first.username == "jane.doe"
+
+    second = upsert_identity("user-001", "jane.doe2", "Jane D.")
+    assert second.id == first.id
+    assert second.username == "jane.doe2"
+
+def test_upsert_device_creates_then_updates(clean_db):
+    first = upsert_device("device-001", "ws-001", "workstation")
+    second = upsert_device("device-001", "ws-001b", "workstation")
+    assert second.id == first.id
+    assert second.hostname == "ws-001b"
+
+def test_sync_ad_inventory_persists_identities_and_devices(clean_db):
+    mock_response = MagicMock()
+    mock_response.json.return_value = {
+        "identities": [{"external_id": "user-001", "username": "jane.doe", "display_name": "Jane Doe"}],
+        "devices": [{"external_id": "device-001", "hostname": "ws-001", "device_type": "workstation"}],
+    }
+    mock_response.raise_for_status.return_value = None
+
+    with patch("connectors.requests.get", return_value=mock_response) as mock_get:
+        result = sync_ad_inventory()
+
+    assert result == {"identities": 1, "devices": 1}
+    mock_get.assert_called_once()
+
+def test_sync_ad_inventory_is_idempotent_on_repeat_call(clean_db):
+    mock_response = MagicMock()
+    mock_response.json.return_value = {
+        "identities": [{"external_id": "user-001", "username": "jane.doe", "display_name": "Jane Doe"}],
+        "devices": [{"external_id": "device-001", "hostname": "ws-001", "device_type": "workstation"}],
+    }
+    mock_response.raise_for_status.return_value = None
+
+    with patch("connectors.requests.get", return_value=mock_response):
+        sync_ad_inventory()
+        sync_ad_inventory()
+
+    with Session(engine) as session:
+        count = session.exec(select(func.count()).select_from(Identity)).one()
+    assert count == 1
+
+def _ad_event(username: str = "jane.doe", event_id: int = 4624):
+    return {
+        "EventID": event_id,
+        "TimeCreated": "2026-01-01T12:00:00+00:00",
+        "Computer": "dc01.corp.local",
+        "Channel": "Security",
+        "EventData": {
+            "TargetUserSid": "S-1-5-21-1-2-3-1001",
+            "TargetUserName": username,
+            "TargetDomainName": "CORP",
+            "SubjectUserSid": "S-1-0-0",
+            "SubjectLogonId": "0x0",
+            "Status": "0x0",
+            "SubStatus": "0x0",
+            "FailureReason": "%%2313",
+            "LogonType": 3,
+            "LogonProcessName": "NtLmSsp ",
+            "AuthenticationPackageName": "NTLM",
+            "WorkstationName": "ws-001",
+            "IpAddress": "10.0.1.5",
+            "IpPort": 51234,
+        },
+    }
+
+def test_ingest_ad_events_persists_raw_and_normalized_event(clean_db):
+    upsert_identity("user-001", "jane.doe", "Jane Doe")
+
+    result = ingest_ad_events([_ad_event()])
+
+    assert result["fetched"] == 1
+    assert result["persisted"] == 1
+    assert result["skipped"] == 0
+    assert len(result["normalized_events"]) == 1
+    with Session(engine) as session:
+        raw_count = session.exec(select(func.count()).select_from(SecurityEvent)).one()
+        normalized = session.exec(select(NormalizedEvent)).first()
+    assert raw_count == 1
+    assert normalized.outcome == "success"
+    assert normalized.identity_id is not None
+
+def test_ingest_ad_events_is_idempotent_on_replay(clean_db):
+    upsert_identity("user-001", "jane.doe", "Jane Doe")
+    event = _ad_event()
+
+    ingest_ad_events([event])
+    ingest_ad_events([event])
+
+    with Session(engine) as session:
+        raw_count = session.exec(select(func.count()).select_from(SecurityEvent)).one()
+        normalized_count = session.exec(select(func.count()).select_from(NormalizedEvent)).one()
+    assert raw_count == 1
+    assert normalized_count == 1
+
+def test_ingest_ad_events_skips_malformed_event_without_aborting_batch(clean_db):
+    upsert_identity("user-001", "jane.doe", "Jane Doe")
+    malformed = {"EventID": 4624, "TimeCreated": "2026-01-01T12:00:00+00:00", "Computer": "dc01.corp.local"}
+
+    result = ingest_ad_events([malformed, _ad_event()])
+
+    assert result["fetched"] == 2
+    assert result["persisted"] == 1
+    assert result["skipped"] == 1
+    assert len(result["normalized_events"]) == 1
+
+def test_ingest_ad_events_skips_event_with_unparseable_timestamp(clean_db):
+    upsert_identity("user-001", "jane.doe", "Jane Doe")
+    bad_timestamp_event = _ad_event()
+    bad_timestamp_event["TimeCreated"] = "not-a-real-timestamp"
+
+    result = ingest_ad_events([bad_timestamp_event, _ad_event()])
+
+    assert result["fetched"] == 2
+    assert result["persisted"] == 1
+    assert result["skipped"] == 1
+
+def test_ingest_ad_events_sets_low_severity_for_success(clean_db):
+    upsert_identity("user-001", "jane.doe", "Jane Doe")
+
+    ingest_ad_events([_ad_event(event_id=4624)])
+
+    with Session(engine) as session:
+        normalized = session.exec(select(NormalizedEvent)).first()
+    assert normalized.severity == "low"
+
+def test_ingest_ad_events_sets_medium_severity_for_failure(clean_db):
+    upsert_identity("user-001", "jane.doe", "Jane Doe")
+
+    ingest_ad_events([_ad_event(event_id=4625)])
+
+    with Session(engine) as session:
+        normalized = session.exec(select(NormalizedEvent)).first()
+    assert normalized.severity == "medium"
+
+def _logoff_event(username: str = "jane.doe"):
+    return {
+        "EventID": 4634,
+        "TimeCreated": "2026-01-01T12:00:00+00:00",
+        "Computer": "dc01.corp.local",
+        "Channel": "Security",
+        "EventData": {
+            "TargetUserSid": "S-1-5-21-1-2-3-1001",
+            "TargetUserName": username,
+            "TargetDomainName": "CORP",
+            "TargetLogonId": "0x3e7fa2",
+        },
+    }
+
+def test_ingest_ad_events_persists_logon_id_attribute_for_logoff_event(clean_db):
+    upsert_identity("user-001", "jane.doe", "Jane Doe")
+
+    ingest_ad_events([_logoff_event()])
+
+    with Session(engine) as session:
+        normalized = session.exec(select(NormalizedEvent)).first()
+    assert normalized.attributes["logon_id"] == "0x3e7fa2"
+
+def test_ingest_ad_events_persists_vendor_attributes_in_jsonb(clean_db):
+    upsert_identity("user-001", "jane.doe", "Jane Doe")
+    event = _logoff_event()
+    event["EventData"]["LogonType"] = 3
+
+    ingest_ad_events([event])
+
+    with Session(engine) as session:
+        normalized = session.exec(select(NormalizedEvent)).first()
+    assert normalized.attributes["EventID"] == 4634
+    assert normalized.attributes["LogonType"] == 3
+    assert normalized.attributes["TargetUserSid"] == "S-1-5-21-1-2-3-1001"

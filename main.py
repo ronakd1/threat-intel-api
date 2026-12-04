@@ -4,8 +4,9 @@ from pydantic import BaseModel, Field
 import requests
 import secrets
 from datetime import datetime, timezone
-from database import get_user_by_username, engine, get_user_by_id, get_or_create_source, upsert_indicator, insert_observation, list_indicators, get_indicator_by_id, get_observations_for_indicator, get_observations_with_source_reliability, update_indicator_risk_score, insert_security_event, find_indicator, insert_match, create_alert, get_event_by_id, list_alerts, get_alert_by_id, update_alert_status, update_alert_assignee, get_or_create_relationship, get_relationships_for_indicator, insert_audit_log, list_audit_logs, list_sources, update_source_last_success, get_match_by_id, list_users
-from normalization import normalize_ip, normalize_domain, normalize_url
+from database import get_user_by_username, engine, get_user_by_id, get_or_create_source, upsert_indicator, insert_observation, list_indicators, list_indicator_findings, get_indicator_by_id, get_observations_for_indicator, get_observations_with_source_reliability, update_indicator_risk_score, insert_security_event, find_indicator, insert_match, create_alert, get_event_by_id, list_alerts, get_alert_by_id, update_alert_status, update_alert_assignee, get_or_create_relationship, get_relationships_for_indicator, insert_audit_log, list_audit_logs, list_sources, update_source_last_success, get_match_by_id, list_users, count_indicators, count_open_alerts, list_rules, get_rule_with_deployments, create_rule, update_rule, toggle_rule_deployment, list_distinct_mitre_tactics, list_distinct_risk_scenarios
+from database import get_or_create_rule_deployment, list_incidents, get_incident_detail, update_incident_status, update_incident_assignee, list_unlinked_findings, list_normalized_events
+from normalization import normalize_ip, normalize_domain, normalize_url, normalize_hash, normalize_cidr
 from scoring import score_observations, severity_for_score
 
 SCORE_VERSION = 1
@@ -51,6 +52,7 @@ class IndicatorOut(BaseModel):
     type: str
     canonical_value: str
     risk_score: int | None
+    severity: str
     first_seen: datetime
     last_seen: datetime
 
@@ -62,6 +64,18 @@ class ObservationOut(BaseModel):
 
 class IndicatorDetailOut(IndicatorOut):
     observations: list[ObservationOut]
+
+class IndicatorFindingOut(BaseModel):
+    id: int
+    type: str
+    canonical_value: str
+    risk_score: int | None
+    severity: str
+    first_seen: datetime
+    last_seen: datetime
+    latest_source: str | None
+    latest_verdict: str | None
+    latest_confidence: float | None
 
 class RelationshipOut(BaseModel):
     direction: str
@@ -117,6 +131,11 @@ class UserOut(BaseModel):
     username: str
     role: str
 
+class StatsOut(BaseModel):
+    indicators_count: int
+    sources_count: int
+    open_alerts_count: int | None
+
 class AlertDetailOut(BaseModel):
     id: int
     match_id: int
@@ -134,6 +153,97 @@ class SourceOut(BaseModel):
     enabled: bool
     reliability_weight: float
     last_success_at: datetime | None
+
+class RuleDeploymentOut(BaseModel):
+    id: int
+    rule_id: str
+    source: str
+    technology: str
+    enabled: bool
+    deployed_at: datetime
+
+class RuleOut(BaseModel):
+    rule_id: str
+    version: int
+    title: str
+    logsource: dict
+    selections: dict
+    condition: dict
+    severity: str
+    enabled: bool
+    mitre_tactics: list[str]
+    risk_scenario: str | None
+
+class RuleDetailOut(RuleOut):
+    deployments: list[RuleDeploymentOut]
+
+class RuleCreate(BaseModel):
+    rule_id: str
+    title: str
+    logsource: dict
+    selections: dict
+    condition: dict
+    severity: str
+    mitre_tactics: list[str] = []
+    risk_scenario: str | None = None
+
+class RuleUpdate(BaseModel):
+    title: str | None = None
+    logsource: dict | None = None
+    selections: dict | None = None
+    condition: dict | None = None
+    severity: str | None = None
+    enabled: bool | None = None
+    mitre_tactics: list[str] | None = None
+    risk_scenario: str | None = None
+
+class RuleDeploymentUpdate(BaseModel):
+    enabled: bool
+
+class FindingOut(BaseModel):
+    id: int
+    rule_id: str
+    rule_version: int
+    severity: str
+    identity_id: int | None
+    device_id: int | None
+    src_ip: str | None
+    hostname: str | None
+    evidence_event_ids: list
+    explanation: str
+    occurred_at: datetime
+
+class IncidentOut(BaseModel):
+    id: int
+    status: str
+    risk_score: int | None
+    title: str
+    first_seen: datetime
+    last_seen: datetime
+    assigned_user_id: int | None
+
+class IncidentDetailOut(BaseModel):
+    incident: IncidentOut
+    findings: list[FindingOut]
+
+class IncidentUpdate(BaseModel):
+    status: str | None = None
+    assigned_user_id: int | None = None
+
+class EventOut(BaseModel):
+    id: int
+    source: str
+    category: str
+    action: str
+    outcome: str
+    identity_id: int | None
+    device_id: int | None
+    hostname: str | None
+    src_ip: str | None
+    dst_ip: str | None
+    severity: str
+    finding_id: int | None
+    event_time: datetime
 
 bearer_scheme = HTTPBearer()
 def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme)):
@@ -435,6 +545,233 @@ def ingest_urlhaus_urls(entries: list[dict]):
 
     return {"fetched": len(entries), "persisted": persisted, "skipped": skipped}
 
+def fetch_abuseipdb_blacklist():
+    headers = {
+        "Key": ABUSEIPDB_API_KEY,
+        "Accept": "application/json",
+    }
+
+    try:
+        response = requests.get(url="https://api.abuseipdb.com/api/v2/blacklist", headers=headers, timeout=10)
+        response.raise_for_status()
+
+    except requests.exceptions.Timeout:
+        raise HTTPException(status_code=504, detail="AbuseIPDB request timed out")
+    except requests.exceptions.HTTPError as e:
+        if e.response.status_code == 401:
+            raise HTTPException(status_code=502, detail="AbuseIPDB authentication failed")
+        else:
+            raise HTTPException(status_code=502, detail="Threat Inteligence Provider error")
+    except requests.exceptions.ConnectionError:
+        raise HTTPException(status_code=502, detail="Unable to connect to AbuseIPDB")
+
+    try:
+        data = response.json()
+        data = data["data"]
+    except (requests.exceptions.JSONDecodeError, KeyError):
+        raise HTTPException(status_code=502, detail="Invalid JSON response from AbuseIPDB")
+
+    if not isinstance(data, list):
+        raise HTTPException(status_code=502, detail="Unexcepted response format from AbuseIPDB")
+
+    return data
+
+def map_abuseipdb_blacklist_entry(entry: dict):
+    type_, canonical_value = normalize_ip(entry["ipAddress"])
+
+    score = entry["abuseConfidenceScore"]
+    if score >= 75:
+        verdict = "malicious"
+    elif score >= 25:
+        verdict = "suspicious"
+    else:
+        verdict = None
+
+    confidence = score / 100
+    observed_at = datetime.fromisoformat(entry["lastReportedAt"])
+    fingerprint = f"{entry['ipAddress']}:{entry['lastReportedAt']}"
+
+    return type_, canonical_value, verdict, confidence, observed_at, fingerprint
+
+def persist_abuseipdb_blacklist_entry(entry: dict):
+    type_, canonical_value, verdict, confidence, observed_at, fingerprint = map_abuseipdb_blacklist_entry(entry)
+
+    if verdict is None:
+        raise ValueError("abuse confidence score too low to persist")
+
+    source = get_or_create_source("abuseipdb")
+    indicator = upsert_indicator(type_, canonical_value, datetime.now(timezone.utc))
+
+    observation = insert_observation(
+        indicator.id,
+        source.id,
+        fingerprint,
+        verdict,
+        confidence=confidence,
+        observed_at=observed_at,
+        evidence_metadata=entry,
+    )
+    recompute_indicator_risk_score(indicator.id)
+    return observation
+
+def ingest_abuseipdb_blacklist(entries: list[dict]):
+    persisted = 0
+    skipped = 0
+
+    for entry in entries:
+        try:
+            persist_abuseipdb_blacklist_entry(entry)
+            persisted += 1
+        except ValueError:
+            skipped += 1
+
+    source = get_or_create_source("abuseipdb")
+    update_source_last_success(source.id)
+
+    return {"fetched": len(entries), "persisted": persisted, "skipped": skipped}
+
+def fetch_malwarebazaar_recent():
+    headers = {
+        "Auth-Key": THREATFOX_API_KEY,
+    }
+    body = {
+        "query": "get_recent",
+        "selector": "time",
+    }
+
+    try:
+        response = requests.post(url="https://mb-api.abuse.ch/api/v1/", headers=headers, data=body, timeout=10)
+        response.raise_for_status()
+
+    except requests.exceptions.Timeout:
+        raise HTTPException(status_code=504, detail="MalwareBazaar request timed out")
+    except requests.exceptions.HTTPError as e:
+        if e.response.status_code == 401:
+            raise HTTPException(status_code=502, detail="MalwareBazaar authentication failed")
+        else:
+            raise HTTPException(status_code=502, detail="Threat Inteligence Provider error")
+    except requests.exceptions.ConnectionError:
+        raise HTTPException(status_code=502, detail="Unable to connect to MalwareBazaar")
+
+    try:
+        data = response.json()
+        data = data["data"]
+    except (requests.exceptions.JSONDecodeError, KeyError):
+        raise HTTPException(status_code=502, detail="Invalid JSON response from MalwareBazaar")
+
+    if not isinstance(data, list):
+        raise HTTPException(status_code=502, detail="Unexcepted response format from MalwareBazaar")
+
+    return data
+
+def map_malwarebazaar_entry(entry: dict):
+    type_, canonical_value = normalize_hash(entry["sha256_hash"])
+
+    verdict = "malicious"
+    confidence = 1.0
+    observed_at = datetime.strptime(entry["first_seen"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+    fingerprint = entry["sha256_hash"]
+
+    return type_, canonical_value, verdict, confidence, observed_at, fingerprint
+
+def persist_malwarebazaar_observation(entry: dict):
+    type_, canonical_value, verdict, confidence, observed_at, fingerprint = map_malwarebazaar_entry(entry)
+
+    source = get_or_create_source("malwarebazaar")
+    indicator = upsert_indicator(type_, canonical_value, datetime.now(timezone.utc))
+
+    observation = insert_observation(
+        indicator.id,
+        source.id,
+        fingerprint,
+        verdict,
+        confidence=confidence,
+        observed_at=observed_at,
+        evidence_metadata=entry,
+    )
+    recompute_indicator_risk_score(indicator.id)
+    return observation
+
+def ingest_malwarebazaar_entries(entries: list[dict]):
+    persisted = 0
+    skipped = 0
+
+    for entry in entries:
+        try:
+            persist_malwarebazaar_observation(entry)
+            persisted += 1
+        except (ValueError, KeyError):
+            skipped += 1
+
+    source = get_or_create_source("malwarebazaar")
+    update_source_last_success(source.id)
+
+    return {"fetched": len(entries), "persisted": persisted, "skipped": skipped}
+
+def fetch_spamhaus_drop():
+    entries = []
+    for url in ("https://www.spamhaus.org/drop/drop.txt", "https://www.spamhaus.org/drop/edrop.txt"):
+        try:
+            response = requests.get(url=url, timeout=10)
+            response.raise_for_status()
+        except requests.exceptions.Timeout:
+            raise HTTPException(status_code=504, detail="Spamhaus request timed out")
+        except requests.exceptions.HTTPError:
+            raise HTTPException(status_code=502, detail="Threat Inteligence Provider error")
+        except requests.exceptions.ConnectionError:
+            raise HTTPException(status_code=502, detail="Unable to connect to Spamhaus")
+
+        for line in response.text.splitlines():
+            line = line.split(";", 1)[0].strip()
+            if line:
+                entries.append(line)
+
+    return entries
+
+def map_spamhaus_entry(line: str):
+    type_, canonical_value = normalize_cidr(line)
+
+    verdict = "malicious"
+    confidence = 1.0
+    observed_at = datetime.now(timezone.utc)
+    fingerprint = canonical_value
+
+    return type_, canonical_value, verdict, confidence, observed_at, fingerprint
+
+def persist_spamhaus_observation(line: str):
+    type_, canonical_value, verdict, confidence, observed_at, fingerprint = map_spamhaus_entry(line)
+
+    source = get_or_create_source("spamhaus")
+    indicator = upsert_indicator(type_, canonical_value, datetime.now(timezone.utc))
+
+    observation = insert_observation(
+        indicator.id,
+        source.id,
+        fingerprint,
+        verdict,
+        confidence=confidence,
+        observed_at=observed_at,
+        evidence_metadata={"line": line},
+    )
+    recompute_indicator_risk_score(indicator.id)
+    return observation
+
+def ingest_spamhaus_entries(entries: list[str]):
+    persisted = 0
+    skipped = 0
+
+    for line in entries:
+        try:
+            persist_spamhaus_observation(line)
+            persisted += 1
+        except ValueError:
+            skipped += 1
+
+    source = get_or_create_source("spamhaus")
+    update_source_last_success(source.id)
+
+    return {"fetched": len(entries), "persisted": persisted, "skipped": skipped}
+
 def recompute_indicator_risk_score(indicator_id: int):
     rows = get_observations_with_source_reliability(indicator_id)
     now = datetime.now(timezone.utc)
@@ -528,17 +865,182 @@ def get_ip_intel(ip : str, current_user = Depends(require_role("analyst"))):
     return data
 
 @app.get("/indicators", response_model=list[IndicatorOut])
-def search_indicators(type: str | None = None, limit: int = 50, offset: int = 0, current_user = Depends(require_role("viewer"))):
+def search_indicators(type: str | None = None, q: str | None = None, limit: int = 50, offset: int = 0, current_user = Depends(require_role("viewer"))):
     limit = min(limit, 100)
-    return list_indicators(type=type, limit=limit, offset=offset)
+    indicators = list_indicators(type=type, q=q, limit=limit, offset=offset)
+    return [
+        IndicatorOut(
+            id=i.id,
+            type=i.type,
+            canonical_value=i.canonical_value,
+            risk_score=i.risk_score,
+            severity=severity_for_score(i.risk_score),
+            first_seen=i.first_seen,
+            last_seen=i.last_seen,
+        )
+        for i in indicators
+    ]
 
 @app.get("/sources", response_model=list[SourceOut])
 def get_sources(current_user = Depends(require_role("viewer"))):
     return list_sources()
 
+@app.get("/rules", response_model=list[RuleOut])
+def get_rules(severity: str | None = None, mitre_tactic: str | None = None, risk_scenario: str | None = None, source: str | None = None, current_user = Depends(require_role("analyst"))):
+    return list_rules(severity=severity, mitre_tactic=mitre_tactic, risk_scenario=risk_scenario, source=source)
+
+@app.get("/rules/{rule_id}", response_model=RuleDetailOut)
+def get_rule_detail(rule_id: str, current_user = Depends(require_role("analyst"))):
+    result = get_rule_with_deployments(rule_id)
+    if not result:
+        raise HTTPException(status_code=404, detail="rule not found")
+
+    rule, deployments = result
+    return RuleDetailOut(
+        rule_id=rule.rule_id, version=rule.version, title=rule.title, logsource=rule.logsource,
+        selections=rule.selections, condition=rule.condition, severity=rule.severity, enabled=rule.enabled,
+        mitre_tactics=rule.mitre_tactics, risk_scenario=rule.risk_scenario,
+        deployments=[
+            RuleDeploymentOut(id=d.id, rule_id=d.rule_id, source=d.source, technology=d.technology, enabled=d.enabled, deployed_at=d.deployed_at)
+            for d in deployments
+        ],
+    )
+
+@app.post("/rules", response_model=RuleOut)
+def post_rule(rule: RuleCreate, current_user = Depends(require_role("admin"))):
+    try:
+        created = create_rule(rule.model_dump())
+    except ValueError:
+        raise HTTPException(status_code=409, detail="rule_id already exists")
+    if rule.logsource.get("category") == "authentication":
+        get_or_create_rule_deployment(created.rule_id, "ad", "windows_security_log")
+    insert_audit_log(current_user.id, "rule.created", "rule", created.id, details={"rule_id": created.rule_id})
+    return created
+
+@app.patch("/rules/{rule_id}", response_model=RuleOut)
+def patch_rule(rule_id: str, update: RuleUpdate, current_user = Depends(require_role("admin"))):
+    changes = update.model_dump(exclude_unset=True)
+    try:
+        updated = update_rule(rule_id, changes)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="rule not found")
+    insert_audit_log(current_user.id, "rule.updated", "rule", updated.id, details={"rule_id": rule_id, "changes": changes})
+    return updated
+
+@app.patch("/rules/{rule_id}/deployments/{deployment_id}", response_model=RuleDeploymentOut)
+def patch_rule_deployment(rule_id: str, deployment_id: int, update: RuleDeploymentUpdate, current_user = Depends(require_role("admin"))):
+    try:
+        updated = toggle_rule_deployment(rule_id, deployment_id, update.enabled)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="deployment not found for this rule")
+    insert_audit_log(current_user.id, "rule_deployment.toggled", "rule_deployment", updated.id, details={"rule_id": rule_id, "enabled": update.enabled})
+    return updated
+
+@app.get("/mitre-tactics", response_model=list[str])
+def get_mitre_tactics(current_user = Depends(require_role("analyst"))):
+    return list_distinct_mitre_tactics()
+
+@app.get("/risk-scenarios", response_model=list[str])
+def get_risk_scenarios(current_user = Depends(require_role("analyst"))):
+    return list_distinct_risk_scenarios()
+
+@app.get("/incidents", response_model=list[IncidentOut])
+def get_incidents(status: str | None = None, severity: str | None = None, current_user = Depends(require_role("analyst"))):
+    return list_incidents(status=status, severity=severity)
+
+@app.get("/incidents/{incident_id}", response_model=IncidentDetailOut)
+def get_incident(incident_id: int, current_user = Depends(require_role("analyst"))):
+    detail = get_incident_detail(incident_id)
+    if not detail["incident"]:
+        raise HTTPException(status_code=404, detail="incident not found")
+    return detail
+
+def close_incident_status(incident_id: int, new_status: str, actor_id: int | None):
+    existing = get_incident_detail(incident_id)["incident"]
+    if not existing:
+        raise ValueError(f"incident {incident_id} not found")
+    old_status = existing.status
+
+    updated = update_incident_status(incident_id, new_status)
+    insert_audit_log(actor_id, "incident.status_changed", "incident", incident_id, details={"from": old_status, "to": new_status})
+    return updated
+
+def reassign_incident(incident_id: int, assigned_user_id: int | None, actor_id: int | None):
+    existing = get_incident_detail(incident_id)["incident"]
+    if not existing:
+        raise ValueError(f"incident {incident_id} not found")
+    old_assignee = existing.assigned_user_id
+
+    updated = update_incident_assignee(incident_id, assigned_user_id)
+    insert_audit_log(actor_id, "incident.reassigned", "incident", incident_id, details={"from": old_assignee, "to": assigned_user_id})
+    return updated
+
+@app.patch("/incidents/{incident_id}", response_model=IncidentOut)
+def patch_incident(incident_id: int, update: IncidentUpdate, current_user = Depends(require_role("analyst"))):
+    changes = update.model_dump(exclude_unset=True)
+    if not changes:
+        detail = get_incident_detail(incident_id)
+        if not detail["incident"]:
+            raise HTTPException(status_code=404, detail="incident not found")
+        return detail["incident"]
+
+    incident = None
+    if "status" in changes:
+        try:
+            incident = close_incident_status(incident_id, changes["status"], actor_id=current_user.id)
+        except ValueError as exc:
+            if "not found" in str(exc):
+                raise HTTPException(status_code=404, detail="incident not found")
+            raise HTTPException(status_code=400, detail="invalid incident status")
+    if "assigned_user_id" in changes:
+        try:
+            incident = reassign_incident(incident_id, changes["assigned_user_id"], actor_id=current_user.id)
+        except ValueError as exc:
+            if "incident" in str(exc):
+                raise HTTPException(status_code=404, detail="incident not found")
+            raise HTTPException(status_code=400, detail="assigned user not found")
+    return incident
+
+@app.get("/findings", response_model=list[FindingOut])
+def get_findings(current_user = Depends(require_role("analyst"))):
+    return list_unlinked_findings()
+
+@app.get("/events", response_model=list[EventOut])
+def get_events(severity: str | None = None, outcome: str | None = None, identity_id: int | None = None, limit: int = 50, offset: int = 0, current_user = Depends(require_role("analyst"))):
+    limit = min(limit, 100)
+    return list_normalized_events(severity=severity, outcome=outcome, identity_id=identity_id, limit=limit, offset=offset)
+
 @app.get("/users", response_model=list[UserOut])
 def get_users(current_user = Depends(require_role("analyst"))):
     return list_users()
+
+@app.get("/stats", response_model=StatsOut)
+def get_stats(current_user = Depends(require_role("viewer"))):
+    open_alerts_count = count_open_alerts() if current_user.role in ("analyst", "admin") else None
+    return StatsOut(
+        indicators_count=count_indicators(),
+        sources_count=len(list_sources()),
+        open_alerts_count=open_alerts_count,
+    )
+
+@app.get("/indicators/findings", response_model=list[IndicatorFindingOut])
+def get_indicator_findings(sort: str = "risk", since_hours: int = 168, limit: int = 10, type: str | None = None, q: str | None = None, current_user = Depends(require_role("viewer"))):
+    findings = list_indicator_findings(sort=sort, since_hours=since_hours, limit=limit, type=type, q=q)
+    return [
+        IndicatorFindingOut(
+            id=f.id,
+            type=f.type,
+            canonical_value=f.canonical_value,
+            risk_score=f.risk_score,
+            severity=severity_for_score(f.risk_score),
+            first_seen=f.first_seen,
+            last_seen=f.last_seen,
+            latest_source=f.latest_source,
+            latest_verdict=f.latest_verdict,
+            latest_confidence=f.latest_confidence,
+        )
+        for f in findings
+    ]
 
 @app.get("/indicators/{indicator_id}", response_model=IndicatorDetailOut)
 def get_indicator_detail(indicator_id: int, current_user = Depends(require_role("viewer"))):
@@ -557,6 +1059,7 @@ def get_indicator_detail(indicator_id: int, current_user = Depends(require_role(
         type=indicator.type,
         canonical_value=indicator.canonical_value,
         risk_score=indicator.risk_score,
+        severity=severity_for_score(indicator.risk_score),
         first_seen=indicator.first_seen,
         last_seen=indicator.last_seen,
         observations=observations,

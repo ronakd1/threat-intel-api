@@ -5,8 +5,15 @@ export type IndicatorOut = {
   type: string
   canonical_value: string
   risk_score: number | null
+  severity: string
   first_seen: string
   last_seen: string
+}
+
+export type IndicatorFindingOut = IndicatorOut & {
+  latest_source: string | null
+  latest_verdict: string | null
+  latest_confidence: number | null
 }
 
 export type ObservationOut = {
@@ -28,9 +35,10 @@ export type RelationshipOut = {
   related_indicator_value: string
 }
 
-export const listIndicators = (type?: string, offset = 0) => {
+export const listIndicators = (type?: string, offset = 0, q?: string) => {
   const params = new URLSearchParams({ offset: String(offset) })
   if (type) params.set("type", type)
+  if (q) params.set("q", q)
   return apiFetch<IndicatorOut[]>(`/indicators?${params.toString()}`)
 }
 
@@ -38,3 +46,12 @@ export const getIndicator = (id: number) => apiFetch<IndicatorDetailOut>(`/indic
 
 export const getIndicatorRelationships = (id: number) =>
   apiFetch<RelationshipOut[]>(`/indicators/${id}/relationships`)
+
+export const getIndicatorFindings = (sort: "risk" | "new", sinceHours: number, limit = 10) => {
+  const params = new URLSearchParams({
+    sort,
+    since_hours: String(sinceHours),
+    limit: String(limit),
+  })
+  return apiFetch<IndicatorFindingOut[]>(`/indicators/findings?${params.toString()}`)
+}

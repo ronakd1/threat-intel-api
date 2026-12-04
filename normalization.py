@@ -1,5 +1,9 @@
-from ipaddress import ip_address
+import re
+from datetime import datetime
+from ipaddress import ip_address, ip_network
 from urllib.parse import urlsplit, urlunsplit
+
+HASH_PATTERN = re.compile(r"^[0-9a-f]{32}$|^[0-9a-f]{40}$|^[0-9a-f]{64}$")
 
 def normalize_ip(value: str):
     address = ip_address(value)
@@ -28,3 +32,104 @@ def normalize_url(value: str):
 
     canonical = urlunsplit((parts.scheme, netloc, parts.path, parts.query, ""))
     return "url", canonical
+
+def normalize_hash(value: str):
+    canonical = value.lower()
+    if not HASH_PATTERN.match(canonical):
+        raise ValueError("not a recognized md5/sha1/sha256 hash")
+
+    return "hash", canonical
+
+def normalize_cidr(value: str):
+    network = ip_network(value, strict=False)
+    return "cidr", str(network)
+
+# per-EventID EventData field names, from MS Security auditing schema
+_SUBJECT_FIELDS = ("SubjectUserSid", "SubjectUserName", "SubjectDomainName", "SubjectLogonId")
+
+AD_ATTRIBUTE_FIELDS = {
+    4624: _SUBJECT_FIELDS + (
+        "TargetUserSid", "TargetUserName", "TargetDomainName", "TargetLogonId", "LogonType", "LogonProcessName",
+        "AuthenticationPackageName", "WorkstationName", "LogonGuid", "TransmittedServices", "LmPackageName", "KeyLength",
+        "ProcessId", "ProcessName", "IpAddress", "IpPort", "ImpersonationLevel", "RestrictedAdminMode",
+        "TargetOutboundUserName", "TargetOutboundDomainName", "VirtualAccount", "TargetLinkedLogonId", "ElevatedToken",
+    ),
+    4625: _SUBJECT_FIELDS + (
+        "TargetUserSid", "TargetUserName", "TargetDomainName", "Status", "FailureReason", "SubStatus", "LogonType",
+        "LogonProcessName", "AuthenticationPackageName", "WorkstationName", "TransmittedServices", "LmPackageName",
+        "KeyLength", "ProcessId", "ProcessName", "IpAddress", "IpPort",
+    ),
+    4634: ("TargetUserSid", "TargetUserName", "TargetDomainName", "TargetLogonId", "LogonType"),
+    4723: _SUBJECT_FIELDS + ("TargetUserName", "TargetDomainName", "TargetSid", "PrivilegeList"),
+    4724: _SUBJECT_FIELDS + ("TargetUserName", "TargetDomainName", "TargetSid"),
+    4728: _SUBJECT_FIELDS + ("MemberName", "MemberSid", "TargetUserName", "TargetDomainName", "TargetSid", "PrivilegeList"),
+}
+
+def _ad_attributes(event_id: int, event_data: dict, **extra):
+    attributes = {"EventID": event_id}
+    for field in AD_ATTRIBUTE_FIELDS.get(event_id, ()):
+        if field in event_data:
+            attributes[field] = event_data[field]
+    attributes.update(extra)
+    return attributes
+
+def normalize_ad_event(raw_payload: dict) -> dict:
+    event_id = raw_payload["EventID"]
+    event_data = raw_payload["EventData"]
+    event_time = datetime.fromisoformat(raw_payload["TimeCreated"])
+
+    if event_id == 4634:
+        return {
+            "category": "authentication",
+            "action": "logoff",
+            "outcome": "success",
+            "username": event_data["TargetUserName"],
+            "hostname": None,
+            "src_ip": None,
+            "attributes": _ad_attributes(event_id, event_data, logon_id=event_data.get("TargetLogonId")),
+            "event_time": event_time,
+        }
+
+    if event_id in (4723, 4724):
+        return {
+            "category": "credential_management",
+            "action": "password_change",
+            "outcome": "success",
+            "username": event_data["TargetUserName"],
+            "hostname": None,
+            "src_ip": None,
+            "attributes": _ad_attributes(event_id, event_data),
+            "event_time": event_time,
+        }
+
+    if event_id == 4728:
+        return {
+            "category": "privilege_management",
+            "action": "group_membership_change",
+            "outcome": "success",
+            "username": event_data["MemberName"],
+            "hostname": None,
+            "src_ip": None,
+            "attributes": _ad_attributes(event_id, event_data, group_name=event_data["TargetUserName"]),
+            "event_time": event_time,
+        }
+
+    outcome = "success" if event_id == 4624 else "failure"
+
+    hostname = event_data.get("WorkstationName")
+    if not hostname or hostname == "-":
+        hostname = raw_payload.get("Computer")
+
+    extra = {"logon_id": event_data.get("TargetLogonId")} if event_id == 4624 else {}
+    attributes = _ad_attributes(event_id, event_data, **extra)
+
+    return {
+        "category": "authentication",
+        "action": "logon",
+        "outcome": outcome,
+        "username": event_data["TargetUserName"],
+        "hostname": hostname,
+        "src_ip": event_data["IpAddress"],
+        "attributes": attributes,
+        "event_time": event_time,
+    }

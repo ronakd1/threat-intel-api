@@ -20,12 +20,12 @@ export function IndicatorsPage() {
   }
 
   return (
-    <div className="p-6">
+    <div className="p-6 dark:text-slate-100">
       <h1 className="text-xl font-semibold mb-4">Indicators</h1>
 
       <label className="block mb-4">
         Type{" "}
-        <select className="border rounded px-2 py-1" value={type} onChange={(e) => handleTypeChange(e.target.value)}>
+        <select className="border rounded px-2 py-1 dark:bg-slate-900 dark:border-slate-700" value={type} onChange={(e) => handleTypeChange(e.target.value)}>
           <option value="">All</option>
           <option value="ipv4">IPv4</option>
           <option value="ipv6">IPv6</option>
@@ -44,15 +44,15 @@ export function IndicatorsPage() {
         <table className="w-full border-collapse">
           <thead>
             <tr>
-              <th className="text-left border-b px-2 py-1">Value</th>
-              <th className="text-left border-b px-2 py-1">Type</th>
-              <th className="text-left border-b px-2 py-1">Risk score</th>
-              <th className="border-b px-2 py-1"></th>
+              <th className="text-left border-b px-2 py-1 dark:border-slate-700">Value</th>
+              <th className="text-left border-b px-2 py-1 dark:border-slate-700">Type</th>
+              <th className="text-left border-b px-2 py-1 dark:border-slate-700">Risk score</th>
+              <th className="border-b px-2 py-1 dark:border-slate-700"></th>
             </tr>
           </thead>
           <tbody>
             {data.map((indicator) => (
-              <tr key={indicator.id} className="border-b">
+              <tr key={indicator.id} className="border-b dark:border-slate-800">
                 <td className="px-2 py-1">{indicator.canonical_value}</td>
                 <td className="px-2 py-1">{indicator.type}</td>
                 <td className="px-2 py-1">{indicator.risk_score}</td>
@@ -65,14 +65,14 @@ export function IndicatorsPage() {
 
       <div className="mt-4 flex gap-2">
         <button
-          className="border rounded px-2 py-1 disabled:opacity-50"
+          className="border rounded px-2 py-1 disabled:opacity-50 dark:border-slate-700"
           disabled={offset === 0}
           onClick={() => setOffset(offset - PAGE_SIZE)}
         >
           Previous
         </button>
         <button
-          className="border rounded px-2 py-1 disabled:opacity-50"
+          className="border rounded px-2 py-1 disabled:opacity-50 dark:border-slate-700"
           disabled={!data || data.length < PAGE_SIZE}
           onClick={() => setOffset(offset + PAGE_SIZE)}
         >

@@ -91,6 +91,53 @@ def test_get_alert_detail_includes_event_and_indicator_ids(clean_db):
     assert "event_id" in body
     assert "indicator_id" in body
 
+def test_search_indicators_includes_severity(clean_db):
+    now = datetime.now(timezone.utc)
+    indicator = upsert_indicator("ipv4", "93.184.216.34", now)
+    update_indicator_risk_score(indicator.id, risk_score=85, score_version=1)
+
+    headers = register_and_login("severity_viewer")
+    r = client.get("/indicators", headers=headers)
+
+    assert r.status_code == 200
+    body = next(i for i in r.json() if i["canonical_value"] == "93.184.216.34")
+    assert body["severity"] == "Critical"
+
+def test_indicator_findings_route_is_not_shadowed_by_indicator_id_route(clean_db):
+    now = datetime.now(timezone.utc)
+    indicator = upsert_indicator("ipv4", "5.5.5.5", now)
+    update_indicator_risk_score(indicator.id, risk_score=90, score_version=1)
+
+    headers = register_and_login("findings_viewer")
+    r = client.get("/indicators/findings", headers=headers)
+
+    assert r.status_code == 200
+    assert any(f["canonical_value"] == "5.5.5.5" for f in r.json())
+
+def test_stats_viewer_gets_null_open_alerts_count(clean_db):
+    headers = register_and_login("stats_viewer")
+    set_role("stats_viewer", "viewer")
+
+    r = client.get("/stats", headers=headers)
+
+    assert r.status_code == 200
+    body = r.json()
+    assert body["open_alerts_count"] is None
+    assert isinstance(body["indicators_count"], int)
+    assert isinstance(body["sources_count"], int)
+
+def test_stats_analyst_gets_real_open_alerts_count(clean_db):
+    now = datetime.now(timezone.utc)
+    indicator = upsert_indicator("ipv4", "6.6.6.6", now)
+    update_indicator_risk_score(indicator.id, risk_score=90, score_version=1)
+    process_security_event("synthetic", "evt-stats-1", now, "network_connection", "lab-vm-01", {"destination_ip": "6.6.6.6"})
+
+    headers = register_and_login("stats_analyst")
+    r = client.get("/stats", headers=headers)
+
+    assert r.status_code == 200
+    assert r.json()["open_alerts_count"] == 1
+
 def test_viewer_cannot_list_users(clean_db):
     headers = register_and_login("user_list_viewer")
     set_role("user_list_viewer", "viewer")

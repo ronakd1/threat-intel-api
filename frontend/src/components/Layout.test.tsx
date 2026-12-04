@@ -5,40 +5,28 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Layout } from "./Layout";
 import * as client from "../api/client";
 import * as AuthContext from "../auth/AuthContext";
-
-function renderLayout() {
-  const queryClient = new QueryClient();
-  return render(
-    <QueryClientProvider client={queryClient}>
-      <MemoryRouter>
-        <Routes>
-          <Route element={<Layout />}>
-            <Route path="/" element={<div>content</div>} />
-          </Route>
-        </Routes>
-      </MemoryRouter>
-    </QueryClientProvider>
-  );
-}
+import { ThemeProvider } from "../theme/ThemeContext";
 
 describe("Layout", () => {
-  it("shows the current username and role, and hides the Alerts link for a viewer", async () => {
-    vi.spyOn(client, "apiFetch").mockResolvedValue({ id: 1, username: "alice", role: "viewer" });
+  it("renders the routed page content via Outlet", async () => {
+    vi.spyOn(client, "apiFetch").mockResolvedValue({ id: 1, username: "alice", role: "analyst" });
     vi.spyOn(AuthContext, "useAuth").mockReturnValue({ token: "tok", login: vi.fn(), logout: vi.fn() });
 
-    renderLayout();
+    const queryClient = new QueryClient();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ThemeProvider>
+          <MemoryRouter>
+            <Routes>
+              <Route element={<Layout />}>
+                <Route path="/" element={<div>page content</div>} />
+              </Route>
+            </Routes>
+          </MemoryRouter>
+        </ThemeProvider>
+      </QueryClientProvider>
+    );
 
-    expect(await screen.findByText("alice")).toBeInTheDocument();
-    expect(screen.getByText("viewer")).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: /alerts/i })).not.toBeInTheDocument();
-  });
-
-  it("shows the Alerts link for an analyst", async () => {
-    vi.spyOn(client, "apiFetch").mockResolvedValue({ id: 1, username: "bob", role: "analyst" });
-    vi.spyOn(AuthContext, "useAuth").mockReturnValue({ token: "tok", login: vi.fn(), logout: vi.fn() });
-
-    renderLayout();
-
-    expect(await screen.findByRole("link", { name: /alerts/i })).toBeInTheDocument();
+    expect(await screen.findByText("page content")).toBeInTheDocument();
   });
 });

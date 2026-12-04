@@ -17,7 +17,7 @@ function renderPage() {
 }
 
 const sampleIndicator = {
-  id: 1, type: "ipv4", canonical_value: "1.2.3.4", risk_score: 80,
+  id: 1, type: "ipv4", canonical_value: "1.2.3.4", risk_score: 80, severity: "Critical",
   first_seen: "2026-01-01T00:00:00Z", last_seen: "2026-01-02T00:00:00Z",
 };
 

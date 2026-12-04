@@ -1,5 +1,5 @@
-from datetime import datetime, timezone
-from database import get_or_create_source, upsert_indicator, insert_observation, list_indicators, get_indicator_by_id, get_observations_for_indicator, get_observations_with_source_reliability, update_indicator_risk_score, list_sources, update_source_last_success, insert_security_event, insert_match, get_match_by_id, list_users
+from datetime import datetime, timedelta, timezone
+from database import get_or_create_source, upsert_indicator, insert_observation, list_indicators, get_indicator_by_id, get_observations_for_indicator, get_observations_with_source_reliability, update_indicator_risk_score, list_sources, update_source_last_success, insert_security_event, insert_match, get_match_by_id, list_users, list_indicator_findings, count_indicators, count_open_alerts, create_alert
 
 def test_get_or_create_source_creates_when_missing(clean_db):
     source = get_or_create_source("abuseipdb")
@@ -60,6 +60,16 @@ def test_list_indicators_filters_by_type(clean_db):
     assert len(results) == 1
     assert results[0].canonical_value == "example.test"
 
+def test_list_indicators_filters_by_substring(clean_db):
+    now = datetime.now(timezone.utc)
+    upsert_indicator("domain", "malicious-payload-host.test", now)
+    upsert_indicator("domain", "benign.test", now)
+
+    results = list_indicators(q="malicious-PAYLOAD")
+
+    assert len(results) == 1
+    assert results[0].canonical_value == "malicious-payload-host.test"
+
 def test_list_indicators_respects_limit(clean_db):
     now = datetime.now(timezone.utc)
     upsert_indicator("ipv4", "1.1.1.1", now)
@@ -69,6 +79,59 @@ def test_list_indicators_respects_limit(clean_db):
     results = list_indicators(limit=2)
 
     assert len(results) == 2
+
+def test_list_indicator_findings_sort_risk_excludes_stale_indicators(clean_db):
+    now = datetime.now(timezone.utc)
+    recent = upsert_indicator("ipv4", "1.1.1.1", now)
+    update_indicator_risk_score(recent.id, risk_score=50, score_version=1)
+
+    stale = upsert_indicator("ipv4", "2.2.2.2", now - timedelta(days=30))
+    update_indicator_risk_score(stale.id, risk_score=90, score_version=1)
+
+    results = list_indicator_findings(sort="risk", since_hours=168)
+
+    assert len(results) == 1
+    assert results[0].canonical_value == "1.1.1.1"
+
+def test_list_indicator_findings_sort_risk_puts_unscored_indicators_last(clean_db):
+    now = datetime.now(timezone.utc)
+    unscored = upsert_indicator("ipv4", "3.3.3.3", now)
+
+    scored = upsert_indicator("ipv4", "4.4.4.4", now)
+    update_indicator_risk_score(scored.id, risk_score=50, score_version=1)
+
+    results = list_indicator_findings(sort="risk", since_hours=168)
+
+    assert [r.canonical_value for r in results] == ["4.4.4.4", "3.3.3.3"]
+
+def test_list_indicator_findings_sort_new_orders_by_first_seen_with_latest_source(clean_db):
+    now = datetime.now(timezone.utc)
+    source_a = get_or_create_source("source-a")
+    source_b = get_or_create_source("source-b")
+
+    older = upsert_indicator("domain", "older.test", now - timedelta(days=2))
+    insert_observation(older.id, source_a.id, fingerprint="fp-a", verdict="malicious", confidence=0.5, observed_at=now - timedelta(days=2))
+
+    newer = upsert_indicator("domain", "newer.test", now - timedelta(hours=1))
+    insert_observation(newer.id, source_b.id, fingerprint="fp-b", verdict="malicious", confidence=0.9, observed_at=now - timedelta(hours=1))
+
+    results = list_indicator_findings(sort="new", since_hours=24)
+
+    assert len(results) == 1
+    assert results[0].canonical_value == "newer.test"
+    assert results[0].latest_source == "source-b"
+
+def test_count_indicators_and_open_alerts(clean_db):
+    now = datetime.now(timezone.utc)
+    indicator_a = upsert_indicator("ipv4", "1.1.1.1", now)
+    upsert_indicator("ipv4", "2.2.2.2", now)
+
+    event = insert_security_event("test", "evt-1", now, "network_connection", "host-1", {})
+    match = insert_match(event.id, indicator_a.id, "destination_ip", risk_snapshot=50)
+    create_alert(match.id, severity="Critical")
+
+    assert count_indicators() == 2
+    assert count_open_alerts() == 1
 
 def test_get_indicator_by_id_returns_none_when_missing(clean_db):
     assert get_indicator_by_id(999) is None

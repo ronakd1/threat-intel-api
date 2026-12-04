@@ -1,0 +1,25 @@
+{
+  "source": "https://github.com/splunk/attack_data/blob/master/datasets/attack_techniques/T1110.004/local_administrator_cred_stuffing/windows-security.log (real captured Windows Security EventID 4625)",
+  "failure_template": {
+    "EventID": 4625,
+    "TimeCreated": "2023-03-22T20:25:15.247476800Z",
+    "Computer": "ar-win-6.attackrange.local",
+    "Channel": "Security",
+    "EventData": {
+      "TargetUserSid": "NULL SID",
+      "TargetUserName": "Administrator",
+      "TargetDomainName": "builtin",
+      "SubjectUserSid": "NULL SID",
+      "SubjectLogonId": "0x0",
+      "Status": "0xc000006d",
+      "SubStatus": "0xc000006a",
+      "FailureReason": "%%2313",
+      "LogonType": 3,
+      "LogonProcessName": "NtLmSsp ",
+      "AuthenticationPackageName": "NTLM",
+      "WorkstationName": "-",
+      "IpAddress": "10.0.1.30",
+      "IpPort": 43314
+    }
+  }
+}

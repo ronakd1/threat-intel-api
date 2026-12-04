@@ -1,0 +1,60 @@
+from sqlmodel import Session, select
+from sqlalchemy import func
+from database import engine
+from models import Rule, RuleDeployment
+from rules_seed import AD_IDENTITY_RULES, seed_rules
+
+VALID_KINDS = {"match", "count_threshold", "sequence", "duration"}
+
+def test_rule_batch_has_unique_ids_and_valid_condition_kinds():
+    rule_ids = [rule["rule_id"] for rule in AD_IDENTITY_RULES]
+    assert len(rule_ids) == len(set(rule_ids))
+    assert 15 <= len(AD_IDENTITY_RULES) <= 20
+    for expected_id in ("SESSION-001", "PRIV-001", "CRED-001"):
+        assert expected_id in rule_ids
+
+    for rule in AD_IDENTITY_RULES:
+        assert rule["condition"]["kind"] in VALID_KINDS
+
+def test_rule_batch_has_mitre_tactics_and_risk_scenario_tags():
+    for rule in AD_IDENTITY_RULES:
+        assert rule["mitre_tactics"]
+        assert rule["risk_scenario"]
+
+def test_seed_rules_persists_mitre_tactics_and_risk_scenario(clean_db):
+    seed_rules()
+
+    with Session(engine) as session:
+        rule = session.exec(select(Rule).where(Rule.rule_id == "AUTH-001")).first()
+
+    assert rule.mitre_tactics == AD_IDENTITY_RULES[0]["mitre_tactics"]
+    assert rule.risk_scenario == AD_IDENTITY_RULES[0]["risk_scenario"]
+
+def test_seed_rules_persists_all_and_is_idempotent(clean_db):
+    count = seed_rules()
+    assert count == len(AD_IDENTITY_RULES)
+
+    with Session(engine) as session:
+        persisted = session.exec(select(func.count()).select_from(Rule)).one()
+    assert persisted == len(AD_IDENTITY_RULES)
+
+    seed_rules()
+    with Session(engine) as session:
+        persisted_again = session.exec(select(func.count()).select_from(Rule)).one()
+    assert persisted_again == len(AD_IDENTITY_RULES)
+
+def test_seed_rules_backfills_one_deployment_per_rule(clean_db):
+    seed_rules()
+
+    with Session(engine) as session:
+        for rule in session.exec(select(Rule)).all():
+            statement = select(RuleDeployment).where(RuleDeployment.rule_id == rule.rule_id)
+            deployments = session.exec(statement).all()
+            assert len(deployments) == 1
+            assert deployments[0].source == "ad"
+            assert deployments[0].technology == "windows_security_log"
+
+    seed_rules()
+    with Session(engine) as session:
+        count = session.exec(select(func.count()).select_from(RuleDeployment)).one()
+    assert count == len(AD_IDENTITY_RULES)

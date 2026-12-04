@@ -12,3 +12,4 @@ celerybeat-schedule*
 .sysmon_cursor
 
 docs/
+.superpowers/

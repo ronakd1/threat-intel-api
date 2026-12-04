@@ -1,8 +1,10 @@
-import { Routes, Route } from "react-router-dom"
+import { Routes, Route, Navigate } from "react-router-dom"
 import { LoginPage } from "./pages/LoginPage"
-import { IndexRedirect } from "./pages/IndexRedirect"
-import { AlertsPage } from "./pages/AlertsPage"
-import { AlertDetailPage } from "./pages/AlertDetailPage"
+import { HomePage } from "./pages/HomePage"
+import { IntelligencePage } from "./pages/IntelligencePage"
+import { DetectPage } from "./pages/DetectPage"
+import { InvestigatePage } from "./pages/InvestigatePage"
+import { LogsPage } from "./pages/LogsPage"
 import { IndicatorsPage } from "./pages/IndicatorsPage"
 import { IndicatorDetailPage } from "./pages/IndicatorDetailPage"
 import { SourcesPage } from "./pages/SourcesPage"
@@ -20,9 +22,12 @@ function App() {
           </ProtectedRoute>
         }
       >
-        <Route index element={<IndexRedirect />} />
-        <Route path="/alerts" element={<AlertsPage />} />
-        <Route path="/alerts/:id" element={<AlertDetailPage />} />
+        <Route index element={<Navigate to="/home" replace />} />
+        <Route path="/home" element={<HomePage />} />
+        <Route path="/intelligence" element={<IntelligencePage />} />
+        <Route path="/detect" element={<DetectPage />} />
+        <Route path="/alerts" element={<InvestigatePage />} />
+        <Route path="/events" element={<LogsPage />} />
         <Route path="/indicators" element={<IndicatorsPage />} />
         <Route path="/indicators/:id" element={<IndicatorDetailPage />} />
         <Route path="/sources" element={<SourcesPage />} />

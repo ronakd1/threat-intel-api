@@ -1,5 +1,6 @@
 import pytest
-from normalization import normalize_ip, normalize_domain, normalize_url
+from datetime import datetime, timezone
+from normalization import normalize_ip, normalize_domain, normalize_url, normalize_hash, normalize_cidr, normalize_ad_event
 
 def test_normalize_ip_returns_type_and_canonical_value():
     result = normalize_ip("8.8.8.8")
@@ -48,3 +49,170 @@ def test_normalize_url_strips_default_port():
 def test_normalize_url_keeps_non_default_port():
     result = normalize_url("http://example.com:8080/path")
     assert result == ("url", "http://example.com:8080/path")
+
+def test_normalize_hash_accepts_sha256_and_lowercases():
+    sha256 = "A1B2C3D4E5F6A1B2C3D4E5F6A1B2C3D4E5F6A1B2C3D4E5F6A1B2C3D4E5F6A1B2"
+    result = normalize_hash(sha256)
+    assert result == ("hash", sha256.lower())
+
+def test_normalize_hash_rejects_non_hex_length():
+    with pytest.raises(ValueError):
+        normalize_hash("not-a-hash")
+
+def test_normalize_cidr_returns_type_and_canonical_value():
+    result = normalize_cidr("1.10.16.0/20")
+    assert result == ("cidr", "1.10.16.0/20")
+
+def test_normalize_cidr_rejects_garbage_input():
+    with pytest.raises(ValueError):
+        normalize_cidr("not-a-cidr")
+
+def _ad_event(event_id: int, status: str = "0x0", sub_status: str = "0x0"):
+    return {
+        "EventID": event_id,
+        "TimeCreated": "2026-01-01T12:00:00+00:00",
+        "Computer": "dc01.corp.local",
+        "Channel": "Security",
+        "EventData": {
+            "TargetUserSid": "S-1-5-21-1-2-3-1001",
+            "TargetUserName": "jane.doe",
+            "TargetDomainName": "CORP",
+            "SubjectUserSid": "S-1-0-0",
+            "SubjectLogonId": "0x0",
+            "Status": status,
+            "SubStatus": sub_status,
+            "FailureReason": "%%2313",
+            "LogonType": 3,
+            "LogonProcessName": "NtLmSsp ",
+            "AuthenticationPackageName": "NTLM",
+            "WorkstationName": "ws-001",
+            "IpAddress": "10.0.1.5",
+            "IpPort": 51234,
+        },
+    }
+
+def test_normalize_ad_event_maps_failure_event():
+    result = normalize_ad_event(_ad_event(4625, status="0xC000006D", sub_status="0xC000006A"))
+    assert result["outcome"] == "failure"
+    assert result["username"] == "jane.doe"
+    assert result["hostname"] == "ws-001"
+    assert result["src_ip"] == "10.0.1.5"
+    assert result["event_time"] == datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+
+def test_normalize_ad_event_maps_success_event():
+    result = normalize_ad_event(_ad_event(4624))
+    assert result["outcome"] == "success"
+    assert result["category"] == "authentication"
+    assert result["action"] == "logon"
+
+def _logoff_event():
+    return {
+        "EventID": 4634,
+        "TimeCreated": "2026-01-01T12:00:00+00:00",
+        "Computer": "dc01.corp.local",
+        "Channel": "Security",
+        "EventData": {
+            "TargetUserSid": "S-1-5-21-1-2-3-1001",
+            "TargetUserName": "jane.doe",
+            "TargetDomainName": "CORP",
+            "TargetLogonId": "0x3e7fa2",
+        },
+    }
+
+def _password_change_event(event_id, subject_username, target_username):
+    return {
+        "EventID": event_id,
+        "TimeCreated": "2026-01-01T12:00:00+00:00",
+        "Computer": "dc01.corp.local",
+        "Channel": "Security",
+        "EventData": {
+            "SubjectUserSid": "S-1-5-21-1-2-3-1002",
+            "SubjectUserName": subject_username,
+            "SubjectDomainName": "CORP",
+            "SubjectLogonId": "0x0",
+            "TargetUserSid": "S-1-5-21-1-2-3-1001",
+            "TargetUserName": target_username,
+            "TargetDomainName": "CORP",
+        },
+    }
+
+def _group_membership_event():
+    return {
+        "EventID": 4728,
+        "TimeCreated": "2026-01-01T12:00:00+00:00",
+        "Computer": "dc01.corp.local",
+        "Channel": "Security",
+        "EventData": {
+            "SubjectUserSid": "S-1-5-21-1-2-3-1002",
+            "SubjectUserName": "admin.bob",
+            "SubjectDomainName": "CORP",
+            "SubjectLogonId": "0x0",
+            "MemberName": "jane.doe",
+            "MemberSid": "S-1-5-21-1-2-3-1001",
+            "TargetUserName": "Domain Admins",
+            "TargetDomainName": "CORP",
+            "TargetSid": "S-1-5-21-1-2-3-9001",
+        },
+    }
+
+def test_normalize_ad_event_maps_logoff_event():
+    result = normalize_ad_event(_logoff_event())
+    assert result["action"] == "logoff"
+    assert result["attributes"]["logon_id"] == "0x3e7fa2"
+
+def test_normalize_ad_event_maps_self_password_change():
+    result = normalize_ad_event(_password_change_event(4723, "jane.doe", "jane.doe"))
+    assert result["category"] == "credential_management"
+
+def test_normalize_ad_event_maps_admin_password_reset_to_target_username():
+    result = normalize_ad_event(_password_change_event(4724, "admin.bob", "jane.doe"))
+    assert result["username"] == "jane.doe"
+
+def test_normalize_ad_event_maps_group_membership_to_member_username():
+    result = normalize_ad_event(_group_membership_event())
+    assert result["username"] == "jane.doe"
+
+def test_normalize_ad_event_captures_logon_vendor_fields():
+    attributes = normalize_ad_event(_ad_event(4624))["attributes"]
+    assert attributes["EventID"] == 4624
+    assert attributes["LogonType"] == 3
+    assert attributes["AuthenticationPackageName"] == "NTLM"
+    assert attributes["LogonProcessName"] == "NtLmSsp "
+    assert attributes["IpAddress"] == "10.0.1.5"
+    assert attributes["IpPort"] == 51234
+
+def test_normalize_ad_event_logon_drops_fields_not_in_4624_schema():
+    attributes = normalize_ad_event(_ad_event(4624))["attributes"]
+    assert "Status" not in attributes
+    assert "FailureReason" not in attributes
+
+def test_normalize_ad_event_captures_failure_status_fields():
+    attributes = normalize_ad_event(_ad_event(4625, status="0xC000006D", sub_status="0xC000006A"))["attributes"]
+    assert attributes["Status"] == "0xC000006D"
+    assert attributes["SubStatus"] == "0xC000006A"
+    assert attributes["FailureReason"] == "%%2313"
+    assert attributes["LogonType"] == 3
+    assert "logon_id" not in attributes
+
+def test_normalize_ad_event_logoff_captures_vendor_fields_and_keeps_logon_id():
+    attributes = normalize_ad_event(_logoff_event())["attributes"]
+    assert attributes["TargetLogonId"] == "0x3e7fa2"
+    assert attributes["TargetUserSid"] == "S-1-5-21-1-2-3-1001"
+    assert attributes["logon_id"] == "0x3e7fa2"
+    assert "LogonType" not in attributes
+
+def test_normalize_ad_event_password_change_captures_subject_and_distinguishes_event_id():
+    self_change = normalize_ad_event(_password_change_event(4723, "jane.doe", "jane.doe"))["attributes"]
+    admin_reset = normalize_ad_event(_password_change_event(4724, "admin.bob", "jane.doe"))["attributes"]
+    assert self_change["EventID"] == 4723
+    assert admin_reset["EventID"] == 4724
+    assert admin_reset["SubjectUserName"] == "admin.bob"
+    assert admin_reset["TargetUserName"] == "jane.doe"
+    assert "LogonType" not in admin_reset
+
+def test_normalize_ad_event_group_membership_captures_vendor_fields_and_keeps_group_name():
+    attributes = normalize_ad_event(_group_membership_event())["attributes"]
+    assert attributes["group_name"] == "Domain Admins"
+    assert attributes["TargetSid"] == "S-1-5-21-1-2-3-9001"
+    assert attributes["MemberSid"] == "S-1-5-21-1-2-3-1001"
+    assert attributes["SubjectUserName"] == "admin.bob"

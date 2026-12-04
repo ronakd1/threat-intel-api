@@ -1,0 +1,86 @@
+import hashlib
+import json
+from typing import Protocol, TypedDict
+import requests
+from config import SIMULATOR_URL
+from database import upsert_identity, upsert_device, insert_security_event, insert_normalized_event, get_identity_by_username, security_event_exists
+from normalization import normalize_ad_event
+
+class EventBatch(TypedDict):
+    events: list[dict]
+    next_cursor: str | None
+
+class Connector(Protocol):
+    source: str
+    def fetch(self, cursor: str | None) -> EventBatch: ...
+
+class ADConnector:
+    source = "ad"
+
+    def fetch(self, cursor: str | None) -> EventBatch:
+        params = {"cursor": cursor} if cursor else {}
+        response = requests.get(f"{SIMULATOR_URL}/sim/ad/events", params=params, timeout=10)
+        response.raise_for_status()
+        data = response.json()
+        return {"events": data["events"], "next_cursor": data["next_cursor"]}
+
+def _external_event_id(raw_event: dict) -> str:
+    event_data = raw_event["EventData"]
+    fingerprint = f"{raw_event['EventID']}:{raw_event['TimeCreated']}:{raw_event['Computer']}:{json.dumps(event_data, sort_keys=True)}"
+    return hashlib.sha256(fingerprint.encode()).hexdigest()
+
+def ingest_ad_events(events: list[dict]) -> dict:
+    persisted = 0
+    skipped = 0
+    normalized_events = []
+
+    for event in events:
+        try:
+            normalized = normalize_ad_event(event)
+            external_event_id = _external_event_id(event)
+        except (KeyError, TypeError, ValueError):
+            skipped += 1
+            continue
+
+        if security_event_exists("ad", external_event_id):
+            continue
+
+        raw_event = insert_security_event(
+            source="ad",
+            external_event_id=external_event_id,
+            occurred_at=normalized["event_time"],
+            event_type="logon",
+            hostname=event.get("Computer"),
+            payload=event,
+        )
+
+        identity = get_identity_by_username(normalized["username"])
+        normalized_event = insert_normalized_event(
+            raw_event_id=raw_event.id,
+            source="ad",
+            category=normalized["category"],
+            action=normalized["action"],
+            outcome=normalized["outcome"],
+            identity_id=identity.id if identity else None,
+            hostname=normalized["hostname"],
+            src_ip=normalized["src_ip"],
+            severity="low" if normalized["outcome"] == "success" else "medium",
+            attributes=normalized.get("attributes", {}),
+            event_time=normalized["event_time"],
+        )
+        normalized_events.append(normalized_event)
+        persisted += 1
+
+    return {"fetched": len(events), "persisted": persisted, "skipped": skipped, "normalized_events": normalized_events}
+
+def sync_ad_inventory():
+    response = requests.get(f"{SIMULATOR_URL}/sim/ad/inventory", timeout=10)
+    response.raise_for_status()
+    data = response.json()
+
+    for identity in data["identities"]:
+        upsert_identity(identity["external_id"], identity["username"], identity["display_name"])
+    for device in data["devices"]:
+        upsert_device(device["external_id"], device["hostname"], device["device_type"])
+
+    return {"identities": len(data["identities"]), "devices": len(data["devices"])}
