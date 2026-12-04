@@ -391,6 +391,187 @@ DEFENDER_PROCESS_RULES: list[dict] = [
     },
 ]
 
+MERAKI_NETWORK_RULES: list[dict] = [
+    {
+        "rule_id": "MERAKI-001",
+        "title": "IDS alert signature matched a trojan",
+        "logsource": {"category": "network_security"},
+        "selections": {"sel_trojan": {"action": "ids_alert", "message": {"contains": "trojan"}}},
+        "condition": {"kind": "match", "selection": "sel_trojan"},
+        "severity": "high",
+
+        "mitre_tactics": ["Command and Control"],
+        "risk_scenario": "Trojan command-and-control traffic detected by the IDS",
+    },
+    {
+        "rule_id": "MERAKI-002",
+        "title": "IDS alert signature matched an exploit kit",
+        "logsource": {"category": "network_security"},
+        "selections": {"sel_exploit_kit": {"action": "ids_alert", "message": {"contains": "exploit kit"}}},
+        "condition": {"kind": "match", "selection": "sel_exploit_kit"},
+        "severity": "high",
+
+        "mitre_tactics": ["Initial Access", "Execution"],
+        "risk_scenario": "Exploit-kit delivery detected by the IDS",
+    },
+    {
+        "rule_id": "MERAKI-003",
+        "title": "IDS alert signature matched a network scan",
+        "logsource": {"category": "network_security"},
+        "selections": {"sel_scan": {"action": "ids_alert", "message": {"contains": "scan"}}},
+        "condition": {"kind": "match", "selection": "sel_scan"},
+        "severity": "medium",
+
+        "mitre_tactics": ["Discovery"],
+        "risk_scenario": "Network scanning activity detected by the IDS",
+    },
+    {
+        "rule_id": "MERAKI-004",
+        "title": "High-priority IDS alert left unblocked",
+        "logsource": {"category": "network_security"},
+        "selections": {"sel_unblocked_critical": {"action": "ids_alert", "blocked": False, "priority": "1"}},
+        "condition": {"kind": "match", "selection": "sel_unblocked_critical"},
+        "severity": "high",
+
+        "mitre_tactics": ["Command and Control"],
+        "risk_scenario": "Critical-priority IDS signature fired in detection-only mode and was not blocked",
+    },
+    {
+        "rule_id": "MERAKI-005",
+        "title": "IDS alert signature matched a policy violation",
+        "logsource": {"category": "network_security"},
+        "selections": {"sel_policy_violation": {"action": "ids_alert", "message": {"contains": "policy violation"}}},
+        "condition": {"kind": "match", "selection": "sel_policy_violation"},
+        "severity": "medium",
+
+        "mitre_tactics": ["Defense Evasion"],
+        "risk_scenario": "Traffic matched a security-policy-violation signature",
+    },
+    {
+        "rule_id": "MERAKI-006",
+        "title": "Burst of IDS alerts for a single identity",
+        "logsource": {"category": "network_security"},
+        "selections": {"sel_ids_alert": {"action": "ids_alert"}},
+        # benign generator picks among 27 eligible devices and rolls ids_alert 45% of the time, so one
+        # identity-bearing device sees an IDS Alert roughly once every ~30+ hours - 5 in 5 minutes is far
+        # above that and comfortably below the simulator's 6-event injected burst scenario; provisional,
+        # confirm against Task 8's replay
+        "condition": {"kind": "count_threshold", "selection": "sel_ids_alert", "group_by": "identity_id", "window_minutes": 5, "min_count": 5},
+        "severity": "medium",
+
+        "mitre_tactics": ["Discovery"],
+        "risk_scenario": "Sustained IDS alert volume for one identity, consistent with scanning or probing",
+    },
+    {
+        "rule_id": "MERAKI-007",
+        "title": "IDS alert signature matched an information leak",
+        "logsource": {"category": "network_security"},
+        "selections": {"sel_info_leak": {"action": "ids_alert", "message": {"contains": "information leak"}}},
+        "condition": {"kind": "match", "selection": "sel_info_leak"},
+        "severity": "high",
+
+        "mitre_tactics": ["Exfiltration"],
+        "risk_scenario": "Sensitive data leaving the network detected by the IDS",
+    },
+    {
+        "rule_id": "MERAKI-008",
+        "title": "IDS alert signature matched botnet traffic",
+        "logsource": {"category": "network_security"},
+        "selections": {"sel_botnet": {"action": "ids_alert", "message": {"contains": "botnet"}}},
+        "condition": {"kind": "match", "selection": "sel_botnet"},
+        "severity": "medium",
+
+        "mitre_tactics": ["Command and Control"],
+        "risk_scenario": "Botnet command-and-control traffic detected by the IDS",
+    },
+    {
+        "rule_id": "MERAKI-009",
+        "title": "File scan flagged a downloaded file as malicious",
+        "logsource": {"category": "network_security"},
+        "selections": {"sel_malicious_file": {"action": "file_scanned", "disposition": "malicious"}},
+        "condition": {"kind": "match", "selection": "sel_malicious_file"},
+        "severity": "high",
+
+        "mitre_tactics": ["Initial Access"],
+        "risk_scenario": "Malware download confirmed by security-appliance file scanning",
+    },
+    {
+        # the vendor's own File Scanned "action" field (its disposition verb) collides with NormalizedEvent's
+        # top-level action column (always "file_scanned" here); _matches_selection resolves a bare "action"
+        # selection key to the real column first, so a selection meaning the vendor's field would be silently
+        # shadowed and never match. Key on canonicalName instead - a common malware-lure-filename pattern,
+        # and collision-free. Don't reintroduce a selection keyed "action" for the vendor's File Scanned field;
+        # if that signal is ever needed, normalization should write it into attributes under a renamed key.
+        "rule_id": "MERAKI-010",
+        "title": "File scan matched a common invoice-lure filename",
+        "logsource": {"category": "network_security"},
+        "selections": {"sel_invoice_lure": {"action": "file_scanned", "canonicalName": {"contains": "invoice"}}},
+        "condition": {"kind": "match", "selection": "sel_invoice_lure"},
+        "severity": "high",
+
+        "mitre_tactics": ["Execution"],
+        "risk_scenario": "Malicious-lure filename pattern commonly used in phishing attachments",
+    },
+    {
+        "rule_id": "MERAKI-011",
+        "title": "File scan observed an executable download",
+        "logsource": {"category": "network_security"},
+        "selections": {"sel_exe_download": {"action": "file_scanned", "uri": {"contains": ".exe"}}},
+        "condition": {"kind": "match", "selection": "sel_exe_download"},
+        "severity": "medium",
+
+        "mitre_tactics": ["Initial Access"],
+        "risk_scenario": "Executable file downloaded over the network",
+    },
+    {
+        "rule_id": "MERAKI-012",
+        "title": "Unblocked IDS alert following a confirmed malicious file download",
+        "logsource": {"category": "network_security"},
+        "selections": {"sel_unblocked_ids_alert": {"action": "ids_alert", "blocked": False}},
+        "condition": {"kind": "sequence", "selection": "sel_unblocked_ids_alert", "after_rule_id": "MERAKI-009", "group_by": "identity_id", "window_minutes": 30},
+        "severity": "high",
+
+        "mitre_tactics": ["Initial Access", "Command and Control"],
+        "risk_scenario": "Malware download followed by unblocked command-and-control traffic from the same identity",
+    },
+    {
+        "rule_id": "MERAKI-013",
+        "title": "TLS decrypt alert reported an unsupported cipher",
+        "logsource": {"category": "network_security"},
+        "selections": {"sel_unsupported_cipher": {"action": "tls_decrypt_alert", "message": {"contains": "unsupported cipher"}}},
+        "condition": {"kind": "match", "selection": "sel_unsupported_cipher"},
+        "severity": "medium",
+
+        "mitre_tactics": ["Defense Evasion"],
+        "risk_scenario": "Client negotiated an unsupported cipher suite, evading TLS inspection",
+    },
+    {
+        "rule_id": "MERAKI-014",
+        "title": "TLS decrypt alert reported a decrypt failure",
+        "logsource": {"category": "network_security"},
+        "selections": {"sel_decrypt_failed": {"action": "tls_decrypt_alert", "message": {"contains": "decrypt failed"}}},
+        "condition": {"kind": "match", "selection": "sel_decrypt_failed"},
+        "severity": "medium",
+
+        "mitre_tactics": ["Command and Control"],
+        "risk_scenario": "TLS inspection failure, consistent with custom or non-standard encrypted command-and-control",
+    },
+    {
+        "rule_id": "MERAKI-015",
+        "title": "Burst of TLS decrypt alerts for a single identity",
+        "logsource": {"category": "network_security"},
+        "selections": {"sel_tls_decrypt_alert": {"action": "tls_decrypt_alert"}},
+        # tls_decrypt_alert is the rarest of the three benign event types (~15% of an already-sparse feed
+        # spread across 27 eligible devices) - 4 in 10 minutes for one identity is far above that baseline;
+        # no injector scenario exists yet for this one, so this is provisional, confirm against Task 8's replay
+        "condition": {"kind": "count_threshold", "selection": "sel_tls_decrypt_alert", "group_by": "identity_id", "window_minutes": 10, "min_count": 4},
+        "severity": "medium",
+
+        "mitre_tactics": ["Command and Control"],
+        "risk_scenario": "Sustained TLS decrypt-failure volume for one identity, consistent with encrypted command-and-control",
+    },
+]
+
 def seed_rules() -> int:
     total = 0
     for rule in AD_IDENTITY_RULES:
@@ -400,5 +581,9 @@ def seed_rules() -> int:
     for rule in DEFENDER_PROCESS_RULES:
         upsert_rule(rule)
         get_or_create_rule_deployment(rule["rule_id"], "defender", "microsoft_defender_for_endpoint")
+        total += 1
+    for rule in MERAKI_NETWORK_RULES:
+        upsert_rule(rule)
+        get_or_create_rule_deployment(rule["rule_id"], "meraki", "cisco_meraki_mx")
         total += 1
     return total
