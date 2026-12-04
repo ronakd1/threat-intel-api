@@ -13,3 +13,5 @@ celerybeat-schedule*
 
 docs/
 .superpowers/
+
+launch.json
