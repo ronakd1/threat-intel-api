@@ -4,8 +4,8 @@ from datetime import datetime
 from typing import Protocol, TypedDict
 import requests
 from config import SIMULATOR_URL
-from database import upsert_identity, upsert_device, upsert_dhcp_lease, insert_security_event, insert_normalized_event, get_identity_by_username, get_identity_by_external_id, security_event_exists
-from normalization import normalize_ad_event, normalize_defender_event
+from database import upsert_identity, upsert_device, upsert_dhcp_lease, insert_security_event, insert_normalized_event, get_identity_by_username, get_identity_by_external_id, security_event_exists, get_device_by_mac, get_device_by_ip_at_time
+from normalization import normalize_ad_event, normalize_defender_event, normalize_meraki_event
 
 class EventBatch(TypedDict):
     events: list[dict]
@@ -123,6 +123,71 @@ def ingest_defender_events(events: list[dict]) -> dict:
             identity_id=identity.id if identity else None,
             hostname=normalized["hostname"],
             src_ip=None,
+            severity="low",
+            attributes=normalized.get("attributes", {}),
+            event_time=normalized["event_time"],
+        )
+        normalized_events.append(normalized_event)
+        persisted += 1
+
+    return {"fetched": len(events), "persisted": persisted, "skipped": skipped, "normalized_events": normalized_events}
+
+class MerakiConnector:
+    source = "meraki"
+
+    def fetch(self, cursor: str | None) -> EventBatch:
+        params = {"cursor": cursor} if cursor else {}
+        response = requests.get(f"{SIMULATOR_URL}/sim/meraki/events", params=params, timeout=10)
+        response.raise_for_status()
+        data = response.json()
+        return {"events": data["events"], "next_cursor": data["next_cursor"]}
+
+def _external_meraki_event_id(raw_event: dict) -> str:
+    fingerprint = f"{raw_event['eventType']}:{raw_event['ts']}:{raw_event.get('clientMac') or raw_event.get('clientIp', '')}:{json.dumps(raw_event, sort_keys=True)}"
+    return hashlib.sha256(fingerprint.encode()).hexdigest()
+
+def ingest_meraki_events(events: list[dict]) -> dict:
+    persisted = 0
+    skipped = 0
+    normalized_events = []
+
+    for event in events:
+        try:
+            normalized = normalize_meraki_event(event)
+            external_event_id = _external_meraki_event_id(event)
+        except (KeyError, TypeError, ValueError):
+            skipped += 1
+            continue
+
+        if security_event_exists("meraki", external_event_id):
+            continue
+
+        raw_event = insert_security_event(
+            source="meraki",
+            external_event_id=external_event_id,
+            occurred_at=normalized["event_time"],
+            event_type="network_security",
+            hostname=None,
+            payload=event,
+        )
+
+        if normalized["client_mac"]:
+            device = get_device_by_mac(normalized["client_mac"])
+        elif normalized["client_ip"]:
+            device = get_device_by_ip_at_time(normalized["client_ip"], normalized["event_time"])
+        else:
+            device = None
+
+        normalized_event = insert_normalized_event(
+            raw_event_id=raw_event.id,
+            source="meraki",
+            category=normalized["category"],
+            action=normalized["action"],
+            outcome=normalized["outcome"],
+            identity_id=device.primary_identity_id if device else None,
+            device_id=device.id if device else None,
+            hostname=device.hostname if device else None,
+            src_ip=normalized["src_ip"],
             severity="low",
             attributes=normalized.get("attributes", {}),
             event_time=normalized["event_time"],

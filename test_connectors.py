@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from sqlmodel import Session, select, func
 from database import upsert_identity, upsert_device, upsert_dhcp_lease, get_device_by_mac, get_device_by_ip_at_time, engine
 from models import Identity, SecurityEvent, NormalizedEvent, Device, DHCPLease
-from connectors import sync_ad_inventory, ingest_ad_events, ingest_defender_events
+from connectors import sync_ad_inventory, ingest_ad_events, ingest_defender_events, ingest_meraki_events
 
 def test_upsert_identity_creates_then_updates(clean_db):
     first = upsert_identity("user-001", "jane.doe", "Jane Doe")
@@ -281,3 +281,51 @@ def test_ingest_defender_events_skips_malformed_event_without_aborting_batch(cle
     assert result["fetched"] == 2
     assert result["persisted"] == 1
     assert result["skipped"] == 1
+
+def _ids_alert_event(message="GPL SNMP public access tcp", blocked=False, client_mac="11:22:33:44:55:66"):
+    return {"ts": "2026-01-01T12:00:03.123456Z", "eventType": "IDS Alert", "deviceMac": "aa:bb:cc:00:00:01",
+            "clientMac": client_mac, "srcIp": "10.20.1.15", "destIp": "185.220.101.7", "protocol": "tcp",
+            "classification": "Potentially Bad Traffic", "priority": "1", "message": message,
+            "signature": message, "sigSource": "IDS-Alert", "ruleId": "meraki:intrusion/snort/GID/1/SID/1411",
+            "blocked": blocked}
+
+def _tls_decrypt_alert_event(message="Unsupported cipher suite", client_ip="10.20.1.30"):
+    return {"ts": "2026-01-01T12:10:00.000000Z", "eventType": "TLS Decrypt Alert", "clientName": "ws-021",
+            "clientIp": client_ip, "srcIp": client_ip, "destIp": "45.33.32.156", "protocol": "tcp",
+            "message": message, "serverName": "cdn.badtls.example", "nbarApplication": "SSL",
+            "sourcePort": 51000, "destinationPort": 443, "errorCode": "1", "direction": 1}
+
+def test_ingest_meraki_events_resolves_identity_via_mac(clean_db):
+    identity = upsert_identity("user-001", "jane.doe", "Jane Doe")
+    upsert_device("device-001", "ws-001", "workstation", mac_address="11:22:33:44:55:66", primary_identity_id=identity.id)
+    result = ingest_meraki_events([_ids_alert_event(client_mac="11:22:33:44:55:66")])
+    assert result["persisted"] == 1
+    with Session(engine) as session:
+        normalized = session.exec(select(NormalizedEvent)).first()
+    assert normalized.identity_id == identity.id
+    assert normalized.device_id is not None
+    assert normalized.hostname == "ws-001"
+
+def test_ingest_meraki_events_resolves_identity_via_dhcp_lease_for_tls_decrypt_alert(clean_db):
+    identity = upsert_identity("user-002", "john.smith", "John Smith")
+    upsert_device("device-002", "ws-002", "workstation", mac_address="aa:aa:aa:aa:aa:aa", primary_identity_id=identity.id)
+    upsert_dhcp_lease("aa:aa:aa:aa:aa:aa", "10.20.1.30", datetime(2026, 1, 1, tzinfo=timezone.utc), datetime(2026, 2, 1, tzinfo=timezone.utc))
+    result = ingest_meraki_events([_tls_decrypt_alert_event(client_ip="10.20.1.30")])
+    with Session(engine) as session:
+        normalized = session.exec(select(NormalizedEvent)).first()
+    assert normalized.identity_id == identity.id
+
+def test_ingest_meraki_events_leaves_identity_none_when_unresolvable(clean_db):
+    result = ingest_meraki_events([_ids_alert_event(client_mac="ff:ff:ff:ff:ff:ff")])
+    with Session(engine) as session:
+        normalized = session.exec(select(NormalizedEvent)).first()
+    assert normalized.identity_id is None
+    assert normalized.device_id is None
+
+def test_ingest_meraki_events_is_idempotent_on_replay(clean_db):
+    event = _ids_alert_event()
+    ingest_meraki_events([event])
+    ingest_meraki_events([event])
+    with Session(engine) as session:
+        count = session.exec(select(func.count()).select_from(NormalizedEvent)).one()
+    assert count == 1
