@@ -1,5 +1,5 @@
 from sqlmodel import create_engine
-from models import User, Source, Indicator, Observation, SecurityEvent, Match, Alert, Relationship, AuditLog, Identity, Device, NormalizedEvent, ConnectorState, Rule, Finding, Incident, IncidentFinding, RuleDeployment
+from models import User, Source, Indicator, Observation, SecurityEvent, Match, Alert, Relationship, AuditLog, Identity, Device, NormalizedEvent, ConnectorState, Rule, Finding, Incident, IncidentFinding, RuleDeployment, DHCPLease
 from sqlmodel import Session, select
 from sqlalchemy import func, nullslast
 from config import DATABASE_URL
@@ -360,23 +360,56 @@ def upsert_identity(external_id: str, username: str, display_name: str):
         session.refresh(identity)
         return identity
 
-def upsert_device(external_id: str, hostname: str, device_type: str):
+def upsert_device(external_id: str, hostname: str, device_type: str, mac_address: str | None = None, primary_identity_id: int | None = None):
     with Session(engine) as session:
         statement = select(Device).where(Device.external_id == external_id)
         device = session.exec(statement).first()
         if device:
             device.hostname = hostname
             device.device_type = device_type
+            device.mac_address = mac_address
+            device.primary_identity_id = primary_identity_id
             session.add(device)
             session.commit()
             session.refresh(device)
             return device
 
-        device = Device(external_id=external_id, hostname=hostname, device_type=device_type)
+        device = Device(external_id=external_id, hostname=hostname, device_type=device_type, mac_address=mac_address, primary_identity_id=primary_identity_id)
         session.add(device)
         session.commit()
         session.refresh(device)
         return device
+
+def upsert_dhcp_lease(mac: str, ip: str, leased_at, expires_at):
+    with Session(engine) as session:
+        statement = select(DHCPLease).where(DHCPLease.mac == mac, DHCPLease.ip == ip)
+        lease = session.exec(statement).first()
+        if lease:
+            lease.leased_at = leased_at
+            lease.expires_at = expires_at
+            session.add(lease)
+            session.commit()
+            session.refresh(lease)
+            return lease
+
+        lease = DHCPLease(mac=mac, ip=ip, leased_at=leased_at, expires_at=expires_at)
+        session.add(lease)
+        session.commit()
+        session.refresh(lease)
+        return lease
+
+def get_device_by_mac(mac_address: str):
+    with Session(engine) as session:
+        statement = select(Device).where(Device.mac_address == mac_address)
+        return session.exec(statement).first()
+
+def get_device_by_ip_at_time(ip: str, at_time):
+    with Session(engine) as session:
+        statement = select(DHCPLease).where(DHCPLease.ip == ip, DHCPLease.leased_at <= at_time, DHCPLease.expires_at >= at_time)
+        lease = session.exec(statement).first()
+        if not lease:
+            return None
+        return get_device_by_mac(lease.mac)
 
 def get_or_create_connector_state(source: str):
     with Session(engine) as session:

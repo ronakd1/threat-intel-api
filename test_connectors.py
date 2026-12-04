@@ -1,6 +1,7 @@
 from unittest.mock import patch, MagicMock
+from datetime import datetime, timezone
 from sqlmodel import Session, select, func
-from database import upsert_identity, upsert_device, engine
+from database import upsert_identity, upsert_device, upsert_dhcp_lease, get_device_by_mac, get_device_by_ip_at_time, engine
 from models import Identity, SecurityEvent, NormalizedEvent
 from connectors import sync_ad_inventory, ingest_ad_events, ingest_defender_events
 
@@ -17,6 +18,39 @@ def test_upsert_device_creates_then_updates(clean_db):
     second = upsert_device("device-001", "ws-001b", "workstation")
     assert second.id == first.id
     assert second.hostname == "ws-001b"
+
+def test_upsert_device_persists_mac_and_owner(clean_db):
+    identity = upsert_identity("user-001", "jane.doe", "Jane Doe")
+    device = upsert_device("device-001", "ws-001", "workstation", mac_address="aa:bb:cc:dd:ee:01", primary_identity_id=identity.id)
+    assert device.mac_address == "aa:bb:cc:dd:ee:01"
+    assert device.primary_identity_id == identity.id
+
+def test_upsert_device_without_mac_or_owner_still_works(clean_db):
+    device = upsert_device("device-002", "fileserver-001", "server")
+    assert device.mac_address is None
+    assert device.primary_identity_id is None
+
+def test_get_device_by_mac_returns_matching_device(clean_db):
+    upsert_device("device-003", "ws-003", "workstation", mac_address="aa:bb:cc:dd:ee:03")
+    found = get_device_by_mac("aa:bb:cc:dd:ee:03")
+    assert found.external_id == "device-003"
+
+def test_get_device_by_mac_returns_none_for_unknown_mac(clean_db):
+    assert get_device_by_mac("00:00:00:00:00:00") is None
+
+def test_get_device_by_ip_at_time_resolves_via_active_lease(clean_db):
+    upsert_device("device-004", "ws-004", "workstation", mac_address="aa:bb:cc:dd:ee:04")
+    upsert_dhcp_lease("aa:bb:cc:dd:ee:04", "10.20.1.40", datetime(2026, 1, 1, tzinfo=timezone.utc), datetime(2026, 2, 1, tzinfo=timezone.utc))
+    found = get_device_by_ip_at_time("10.20.1.40", datetime(2026, 1, 15, tzinfo=timezone.utc))
+    assert found.external_id == "device-004"
+
+def test_get_device_by_ip_at_time_returns_none_outside_lease_window(clean_db):
+    upsert_device("device-005", "ws-005", "workstation", mac_address="aa:bb:cc:dd:ee:05")
+    upsert_dhcp_lease("aa:bb:cc:dd:ee:05", "10.20.1.50", datetime(2026, 1, 1, tzinfo=timezone.utc), datetime(2026, 2, 1, tzinfo=timezone.utc))
+    assert get_device_by_ip_at_time("10.20.1.50", datetime(2026, 3, 1, tzinfo=timezone.utc)) is None
+
+def test_get_device_by_ip_at_time_returns_none_for_unleased_ip(clean_db):
+    assert get_device_by_ip_at_time("10.20.1.99", datetime(2026, 1, 15, tzinfo=timezone.utc)) is None
 
 def test_sync_ad_inventory_persists_identities_and_devices(clean_db):
     mock_response = MagicMock()
