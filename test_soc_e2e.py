@@ -1,12 +1,13 @@
 import copy
 from datetime import datetime, timedelta, timezone
 from sqlmodel import Session, select
-from database import engine, upsert_identity, upsert_device
+from database import engine, upsert_identity, upsert_device, upsert_dhcp_lease, get_identity_by_external_id
 from models import Finding, Incident, IncidentFinding
 from simulator.inventory import generate_inventory
 from simulator.ad_events import generate_benign_ad_events, inject_failed_login_burst_scenario
 from simulator.defender_events import generate_benign_defender_events, inject_lolbin_then_persistence_scenario, inject_shadow_copy_then_admin_scenario
-from connectors import ingest_ad_events, ingest_defender_events
+from simulator.meraki_events import generate_benign_meraki_events, inject_ids_alert_burst_scenario, inject_malicious_file_then_alert_scenario
+from connectors import ingest_ad_events, ingest_defender_events, ingest_meraki_events
 from rule_engine import evaluate_rules_for_event
 from rules_seed import seed_rules
 
@@ -165,3 +166,37 @@ def test_defender_rule_engine_against_realistic_process_replay(clean_db):
         {found["DEFEND-005"].id, found["DEFEND-014"].id},
         {found["DEFEND-011"].id, found["DEFEND-015"].id},
     ], key=min)
+
+def test_meraki_rule_engine_against_realistic_network_replay(clean_db):
+    identities, devices, leases = generate_inventory(SEED)
+    for identity in identities:
+        upsert_identity(identity["external_id"], identity["username"], identity["display_name"])
+    for device in devices:
+        primary_identity_id = device.get("primary_identity_id")
+        owner = get_identity_by_external_id(primary_identity_id) if primary_identity_id else None
+        upsert_device(device["external_id"], device["hostname"], device["device_type"], mac_address=device["mac_address"], primary_identity_id=owner.id if owner else None)
+    for lease in leases:
+        upsert_dhcp_lease(lease["mac"], lease["ip"], datetime.fromisoformat(lease["leased_at"]), datetime.fromisoformat(lease["expires_at"]))
+
+    events = generate_benign_meraki_events(SEED, identities, devices, count=1000, start_time=START_TIME)
+    events = inject_ids_alert_burst_scenario(events, SEED, identities, devices, at_index=len(events) // 3)
+    events = inject_malicious_file_then_alert_scenario(events, SEED, identities, devices, at_index=2 * len(events) // 3)
+    events.sort(key=lambda e: e["ts"])
+
+    seed_rules()
+
+    for raw_event in events:
+        result = ingest_meraki_events([raw_event])
+        for normalized_event in result["normalized_events"]:
+            evaluate_rules_for_event(normalized_event)
+
+    with Session(engine) as session:
+        findings = session.exec(select(Finding)).all()
+
+    # Each injected chain independently satisfies a match-kind rule as well as the burst/sequence
+    # rule tracking it: MERAKI-009 fires on the malicious file_scanned event itself, and MERAKI-012
+    # fires on the unblocked ids_alert that follows it from the same identity within the window -
+    # same double-firing shape as AD's AUTH-001+AUTH-002 and Defender's DEFEND-009+DEFEND-014.
+    expected_rule_ids = {"MERAKI-006", "MERAKI-009", "MERAKI-012"}
+    actual_rule_ids = {f.rule_id for f in findings}
+    assert actual_rule_ids == expected_rule_ids
