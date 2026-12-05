@@ -192,11 +192,28 @@ def test_meraki_rule_engine_against_realistic_network_replay(clean_db):
 
     with Session(engine) as session:
         findings = session.exec(select(Finding)).all()
+        incidents = session.exec(select(Incident)).all()
+        links = session.exec(select(IncidentFinding)).all()
 
     # Each injected chain independently satisfies a match-kind rule as well as the burst/sequence
     # rule tracking it: MERAKI-009 fires on the malicious file_scanned event itself, and MERAKI-012
     # fires on the unblocked ids_alert that follows it from the same identity within the window -
     # same double-firing shape as AD's AUTH-001+AUTH-002 and Defender's DEFEND-009+DEFEND-014.
     expected_rule_ids = {"MERAKI-006", "MERAKI-009", "MERAKI-012"}
-    actual_rule_ids = {f.rule_id for f in findings}
-    assert actual_rule_ids == expected_rule_ids
+    by_rule = {rule_id: [f for f in findings if f.rule_id == rule_id] for rule_id in expected_rule_ids}
+    other_findings = [f for f in findings if f.rule_id not in expected_rule_ids]
+
+    for rule_id, rule_findings in by_rule.items():
+        assert len(rule_findings) == 1, rule_id
+    assert other_findings == []
+    found = {rule_id: rule_findings[0] for rule_id, rule_findings in by_rule.items()}
+
+    # MERAKI-012 is the sequence rule tracking MERAKI-009 (window: identity_id, 30 minutes) - its
+    # firing should have created exactly one Incident linking the two findings, the mechanism
+    # rule_engine._evaluate_rule's "sequence" branch exists for. MERAKI-006 is a standalone
+    # count_threshold rule on a different, unrelated identity and isn't part of any incident.
+    assert len(incidents) == 1
+    linked_finding_ids = {link.finding_id for link in links}
+    assert found["MERAKI-009"].id in linked_finding_ids
+    assert found["MERAKI-012"].id in linked_finding_ids
+    assert len({link.incident_id for link in links}) == 1
