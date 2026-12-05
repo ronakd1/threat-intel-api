@@ -1,6 +1,6 @@
 import hashlib
 import random
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 MX_DEVICE_MAC = "aa:bb:cc:00:ff:01"
 
@@ -15,14 +15,14 @@ IDS_MESSAGES = [
     ("informational: ARP broadcast observed", "SNORT: ARP request", "Unknown Traffic"),
 ]
 
-# (canonicalName, fileType, uri) — ordinary non-.exe files, never "invoice"
+# (canonicalName, fileType, host + path) — ordinary non-.exe files, never "invoice"
 BENIGN_FILES = [
-    ("report.pdf", "PDF", "/downloads/report.pdf"),
-    ("syllabus.docx", "DOCX", "/files/syllabus.docx"),
-    ("logo.png", "PNG", "/static/logo.png"),
-    ("presentation.pptx", "PPTX", "/media/presentation.pptx"),
-    ("update.pkg", "PKG", "/updates/update.pkg"),
-    ("readme.txt", "TXT", "/files/readme.txt"),
+    ("report.pdf", "pdf", "docs.example.edu/downloads/report.pdf"),
+    ("syllabus.docx", "docx", "lms.example.edu/files/syllabus.docx"),
+    ("logo.png", "png", "www.example.edu/static/logo.png"),
+    ("presentation.pptx", "pptx", "media.example.org/media/presentation.pptx"),
+    ("update.pkg", "pkg", "updates.example.com/updates/update.pkg"),
+    ("readme.txt", "txt", "files.example.org/files/readme.txt"),
 ]
 
 # (message, serverName, nbarApplication) — never "unsupported cipher" or "decrypt failed"
@@ -41,40 +41,47 @@ def _eligible_devices(devices: list[dict]) -> list[dict]:
 def _identity_bearing_devices(devices: list[dict]) -> list[dict]:
     return [d for d in devices if d["device_type"] == "workstation"]
 
+# real Dashboard API shape: ISO-8601, always 6-digit microseconds, Z suffix
+def _meraki_ts(time) -> str:
+    return time.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
 def _build_ids_alert_event(rng: random.Random, time, device: dict) -> dict:
     message, signature, classification = rng.choice(IDS_MESSAGES)
     return {
-        "ts": time.isoformat(),
+        "ts": _meraki_ts(time),
         "eventType": "IDS Alert",
         "deviceMac": MX_DEVICE_MAC,
         "clientMac": device["mac_address"],
         "srcIp": device["ip"],
         "destIp": f"203.0.113.{rng.randint(1, 254)}",
-        "protocol": rng.choice(["TCP", "UDP", "ICMP"]),
+        "protocol": rng.choice(["tcp", "udp", "icmp"]),
         "classification": classification,
         "priority": rng.choice(["2", "3"]),
         "message": message,
         "signature": signature,
-        "sigSource": "default",
-        "ruleId": f"1:{rng.randint(1000000, 9999999)}:1",
+        "sigSource": "IDS-Alert",
+        "ruleId": f"meraki:intrusion/snort/GID/1/SID/{rng.randint(1000, 59999)}",
         "blocked": rng.choice([True, False]),
     }
 
 def _build_file_scanned_event(rng: random.Random, time, device: dict) -> dict:
-    canonical_name, file_type, uri = rng.choice(BENIGN_FILES)
+    canonical_name, file_type, location = rng.choice(BENIGN_FILES)
     file_hash = hashlib.sha256(f"{canonical_name}-{time.isoformat()}".encode()).hexdigest()
+    dest_ip = f"198.51.100.{rng.randint(1, 254)}"
+    destination_port = rng.choice([80, 443])
+    protocol = "https" if destination_port == 443 else "http"
     return {
-        "ts": time.isoformat(),
+        "ts": _meraki_ts(time),
         "eventType": "File Scanned",
         "clientName": device["hostname"],
         "clientMac": device["mac_address"],
         "clientIp": device["ip"],
         "srcIp": device["ip"],
-        "destIp": f"198.51.100.{rng.randint(1, 254)}",
-        "protocol": "TCP",
-        "uri": uri,
+        "destIp": dest_ip,
+        "protocol": protocol,
+        "uri": f"{protocol}://{location}",
         "canonicalName": canonical_name,
-        "destinationPort": rng.choice([80, 443]),
+        "destinationPort": destination_port,
         "fileHash": file_hash,
         "fileType": file_type,
         "disposition": "clean",
@@ -85,20 +92,22 @@ def _build_file_scanned_event(rng: random.Random, time, device: dict) -> dict:
 def _build_tls_decrypt_alert_event(rng: random.Random, time, device: dict) -> dict:
     message, server_name, nbar_application = rng.choice(TLS_MESSAGES)
     return {
-        "ts": time.isoformat(),
+        "ts": _meraki_ts(time),
         "eventType": "TLS Decrypt Alert",
         "clientName": device["hostname"],
         "clientIp": device["ip"],
         "srcIp": device["ip"],
         "destIp": f"203.0.113.{rng.randint(1, 254)}",
-        "protocol": "TCP",
+        "protocol": "tcp",
         "message": message,
         "serverName": server_name,
         "nbarApplication": nbar_application,
         "sourcePort": rng.randint(1024, 65535),
         "destinationPort": 443,
         "errorCode": "0",
-        "direction": rng.choice(["outbound", "inbound"]),
+        # every generated TLS session is client-initiated (srcIp = client, destinationPort 443), the
+        # shape the spec's vendor example pairs with direction 1 - don't invent the other value
+        "direction": 1,
     }
 
 def generate_benign_meraki_events(seed: int, identities: list[dict], devices: list[dict], count: int, start_time) -> list[dict]:
@@ -148,8 +157,9 @@ def inject_malicious_file_then_alert_scenario(events: list[dict], seed: int, ide
     file_event = _build_file_scanned_event(rng, current_time, device)
     file_event["disposition"] = "malicious"
     file_event["canonicalName"] = "loader.bin"
-    file_event["uri"] = "/payload/loader.bin"
-    file_event["fileType"] = "BIN"
+    file_event["uri"] = f"{file_event['protocol']}://cdn-dl.example.net/payload/loader.bin"
+    file_event["fileType"] = "bin"
+    file_event["action"] = "blocked"
 
     current_time += timedelta(seconds=rng.randint(2, 10))
     alert_event = _build_ids_alert_event(rng, current_time, device)
