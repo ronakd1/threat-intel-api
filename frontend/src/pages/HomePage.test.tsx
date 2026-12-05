@@ -57,5 +57,6 @@ describe("HomePage", () => {
     expect(screen.getByText("Windows Defender")).toBeInTheDocument();
     expect(screen.getByText("Cisco Meraki")).toBeInTheDocument();
     expect(screen.getByLabelText("Windows Defender enabled")).toBeInTheDocument();
+    expect(screen.getByLabelText("Cisco Meraki enabled")).toBeInTheDocument();
   });
 });

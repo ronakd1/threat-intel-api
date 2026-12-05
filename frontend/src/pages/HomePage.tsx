@@ -11,7 +11,7 @@ const MAX_HOUR = Math.max(...INGESTION_HOURS)
 const CONNECTORS = [
   { name: "Active Directory", status: "Receiving · last output 8s ago", enabled: true },
   { name: "Windows Defender", status: "Receiving · last output 8s ago", enabled: true },
-  { name: "Cisco Meraki", status: "Planned · not connected", enabled: false },
+  { name: "Cisco Meraki", status: "Receiving · last output 8s ago", enabled: true },
 ]
 
 function MetricCard({ label, value, sub, subClass }: { label: string; value: string; sub: string; subClass: string }) {
