@@ -572,6 +572,20 @@ MERAKI_NETWORK_RULES: list[dict] = [
     },
 ]
 
+CROSS_SOURCE_RULES: list[dict] = [
+    {
+        "rule_id": "XSRC-001",
+        "title": "Unblocked network security alert from an identity recently hit by a credential-stuffing burst",
+        "logsource": {"category": "network_security"},
+        "selections": {"sel_unblocked_alert": {"action": "ids_alert", "blocked": False}},
+        "condition": {"kind": "sequence", "selection": "sel_unblocked_alert", "after_rule_id": "AUTH-001", "group_by": "identity_id", "window_minutes": 15},
+        "severity": "high",
+
+        "mitre_tactics": ["Credential Access", "Command and Control"],
+        "risk_scenario": "Credential-stuffing login burst against an identity followed by a live, unblocked command-and-control callback from that same identity",
+    },
+]
+
 def seed_rules() -> int:
     total = 0
     for rule in AD_IDENTITY_RULES:
@@ -585,5 +599,9 @@ def seed_rules() -> int:
     for rule in MERAKI_NETWORK_RULES:
         upsert_rule(rule)
         get_or_create_rule_deployment(rule["rule_id"], "meraki", "cisco_meraki_mx")
+        total += 1
+    for rule in CROSS_SOURCE_RULES:
+        upsert_rule(rule)
+        get_or_create_rule_deployment(rule["rule_id"], "cross_source", "multi_vendor")
         total += 1
     return total

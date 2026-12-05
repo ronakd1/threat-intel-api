@@ -27,7 +27,7 @@ def test_get_rules_as_analyst_returns_seeded_batch(clean_db):
     r = client.get("/rules", headers=headers)
 
     assert r.status_code == 200
-    assert len(r.json()) == 49
+    assert len(r.json()) == 50
 
 def test_get_rules_requires_authentication(clean_db):
     r = client.get("/rules")
