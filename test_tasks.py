@@ -4,7 +4,7 @@ from sqlmodel import Session, select
 from sqlalchemy import func
 from database import engine, get_or_create_connector_state
 from models import SecurityEvent, NormalizedEvent
-from tasks import poll_ad_connector, poll_defender_connector
+from tasks import poll_ad_connector, poll_defender_connector, poll_meraki_connector
 
 BASE_TIME = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
 
@@ -86,6 +86,47 @@ def _mock_defender_get(url, params=None, timeout=10):
     response.json.return_value = {"events": batch, "next_cursor": next_cursor}
 
     return response
+
+def _meraki_event(index: int, time: datetime):
+    return {
+        "ts": time.isoformat(),
+        "eventType": "IDS Alert",
+        "deviceMac": "aa:bb:cc:00:ff:01",
+        "clientMac": f"aa:bb:cc:11:22:{index:02x}",
+        "srcIp": f"10.0.2.{10 + index}",
+        "destIp": f"203.0.113.{10 + index}",
+        "protocol": "TCP",
+        "classification": "Not Suspicious Traffic",
+        "priority": "3",
+        "message": "informational: DNS query observed",
+        "signature": "SNORT: DNS query response",
+        "sigSource": "default",
+        "ruleId": f"1:{1000000 + index}:1",
+        "blocked": False,
+    }
+
+ALL_MERAKI_EVENTS = [_meraki_event(i, BASE_TIME + timedelta(minutes=i)) for i in range(3)]
+
+def _mock_meraki_get(url, params=None, timeout=10):
+    response = MagicMock()
+    response.raise_for_status.return_value = None
+
+    cursor = int(params["cursor"]) if params and params.get("cursor") else 0
+    batch = ALL_MERAKI_EVENTS[cursor:cursor + 2]
+    next_offset = cursor + len(batch)
+    next_cursor = str(next_offset) if next_offset < len(ALL_MERAKI_EVENTS) else None
+    response.json.return_value = {"events": batch, "next_cursor": next_cursor}
+
+    return response
+
+def test_poll_meraki_connector_ingests_evaluates_and_advances_cursor(clean_db):
+    with patch("connectors.requests.get", side_effect=_mock_meraki_get):
+        poll_meraki_connector()
+    state = get_or_create_connector_state("meraki")
+    assert state.cursor == "2"
+    with Session(engine) as session:
+        raw_count = session.exec(select(func.count()).select_from(SecurityEvent)).one()
+    assert raw_count == 2
 
 def test_poll_defender_connector_ingests_evaluates_and_advances_cursor(clean_db):
     with patch("connectors.requests.get", side_effect=_mock_defender_get):
