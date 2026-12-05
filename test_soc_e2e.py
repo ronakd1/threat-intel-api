@@ -6,7 +6,7 @@ from models import Finding, Incident, IncidentFinding
 from simulator.inventory import generate_inventory
 from simulator.ad_events import generate_benign_ad_events, inject_failed_login_burst_scenario
 from simulator.defender_events import generate_benign_defender_events, inject_lolbin_then_persistence_scenario, inject_shadow_copy_then_admin_scenario
-from simulator.meraki_events import generate_benign_meraki_events, inject_ids_alert_burst_scenario, inject_malicious_file_then_alert_scenario
+from simulator.meraki_events import MX_DEVICE_MAC, _meraki_ts, generate_benign_meraki_events, inject_ids_alert_burst_scenario, inject_malicious_file_then_alert_scenario
 from connectors import ingest_ad_events, ingest_defender_events, ingest_meraki_events
 from rule_engine import evaluate_rules_for_event
 from rules_seed import seed_rules
@@ -183,6 +183,30 @@ def test_meraki_rule_engine_against_realistic_network_replay(clean_db):
     events = inject_malicious_file_then_alert_scenario(events, SEED, identities, devices, at_index=2 * len(events) // 3)
     events.sort(key=lambda e: e["ts"])
 
+    # no injector exists for MERAKI-015 (tls_decrypt_alert, 4 in 10 min per identity), so build its burst
+    # directly, plus one-below-min_count bursts for both count_threshold rules (MERAKI-006: 4 IDS alerts in
+    # 5 min, MERAKI-015: 3 TLS alerts in 10 min) that must stay quiet. Each on its own identity, a day apart,
+    # after the replay ends so no benign event lands in their windows. TLS Decrypt Alert carries no
+    # clientMac, so the true burst also proves identity resolution through the DHCP-lease path.
+    # 5 events a minute apart: crosses min_count=4 at the 4th, the 5th proves no re-fire on the covered window
+    last_time = datetime.fromisoformat(events[-1]["ts"])
+    tls_identity = identities[2]
+    tls_device = next(d for d in devices if d["hostname"] == "desk-003")
+    tls_start = last_time + timedelta(days=1)
+    tls_burst = [_tls_decrypt_alert_event(tls_device, tls_start + timedelta(minutes=i), 51000 + i) for i in range(5)]
+
+    ids_boundary_identity = identities[3]
+    ids_boundary_device = next(d for d in devices if d["hostname"] == "desk-004")
+    ids_boundary_start = last_time + timedelta(days=2)
+    ids_boundary = [_ids_alert_event(ids_boundary_device, ids_boundary_start + timedelta(minutes=i), blocked=True, priority="2", sid=2000 + i) for i in range(4)]
+
+    tls_boundary_identity = identities[4]
+    tls_boundary_device = next(d for d in devices if d["hostname"] == "desk-005")
+    tls_boundary_start = last_time + timedelta(days=3)
+    tls_boundary = [_tls_decrypt_alert_event(tls_boundary_device, tls_boundary_start + timedelta(minutes=i), 52000 + i) for i in range(3)]
+
+    events = events + tls_burst + ids_boundary + tls_boundary
+
     seed_rules()
 
     for raw_event in events:
@@ -199,7 +223,8 @@ def test_meraki_rule_engine_against_realistic_network_replay(clean_db):
     # rule tracking it: MERAKI-009 fires on the malicious file_scanned event itself, and MERAKI-012
     # fires on the unblocked ids_alert that follows it from the same identity within the window -
     # same double-firing shape as AD's AUTH-001+AUTH-002 and Defender's DEFEND-009+DEFEND-014.
-    expected_rule_ids = {"MERAKI-006", "MERAKI-009", "MERAKI-012"}
+    # MERAKI-015 comes from the direct-built TLS burst above, not from either injector.
+    expected_rule_ids = {"MERAKI-006", "MERAKI-009", "MERAKI-012", "MERAKI-015"}
     by_rule = {rule_id: [f for f in findings if f.rule_id == rule_id] for rule_id in expected_rule_ids}
     other_findings = [f for f in findings if f.rule_id not in expected_rule_ids]
 
@@ -207,6 +232,15 @@ def test_meraki_rule_engine_against_realistic_network_replay(clean_db):
         assert len(rule_findings) == 1, rule_id
     assert other_findings == []
     found = {rule_id: rule_findings[0] for rule_id, rule_findings in by_rule.items()}
+
+    tls_identity_db_id = get_identity_by_external_id(tls_identity["external_id"]).id
+    assert found["MERAKI-015"].identity_id == tls_identity_db_id
+    assert len(found["MERAKI-015"].evidence_event_ids) == 4
+
+    ids_boundary_db_id = get_identity_by_external_id(ids_boundary_identity["external_id"]).id
+    tls_boundary_db_id = get_identity_by_external_id(tls_boundary_identity["external_id"]).id
+    assert found["MERAKI-006"].identity_id not in (ids_boundary_db_id, tls_identity_db_id, tls_boundary_db_id)
+    assert [f for f in findings if f.identity_id in (ids_boundary_db_id, tls_boundary_db_id)] == []
 
     # MERAKI-012 is the sequence rule tracking MERAKI-009 (window: identity_id, 30 minutes) - its
     # firing should have created exactly one Incident linking the two findings, the mechanism
@@ -242,13 +276,21 @@ def _build_failed_login_event(identity: dict, device: dict, time) -> dict:
         },
     }
 
-def _ids_alert_event(client_mac: str, blocked: bool) -> dict:
+def _ids_alert_event(device: dict, time, blocked: bool, priority: str, sid: int) -> dict:
     return {
-        "ts": "2026-01-01T12:00:00.000000Z", "eventType": "IDS Alert", "deviceMac": "aa:bb:cc:00:00:01",
-        "clientMac": client_mac, "srcIp": "10.20.1.15", "destIp": "185.220.101.7", "protocol": "tcp",
-        "classification": "Potentially Bad Traffic", "priority": "1", "message": "GPL SNMP public access tcp",
-        "signature": "GPL SNMP public access tcp", "sigSource": "IDS-Alert", "ruleId": "meraki:intrusion/snort/GID/1/SID/1411",
+        "ts": _meraki_ts(time), "eventType": "IDS Alert", "deviceMac": MX_DEVICE_MAC,
+        "clientMac": device["mac_address"], "srcIp": device["ip"], "destIp": "185.220.101.7", "protocol": "tcp",
+        "classification": "Potentially Bad Traffic", "priority": priority, "message": "GPL SNMP public access tcp",
+        "signature": "GPL SNMP public access tcp", "sigSource": "IDS-Alert", "ruleId": f"meraki:intrusion/snort/GID/1/SID/{sid}",
         "blocked": blocked,
+    }
+
+def _tls_decrypt_alert_event(device: dict, time, source_port: int) -> dict:
+    return {
+        "ts": _meraki_ts(time), "eventType": "TLS Decrypt Alert", "clientName": device["hostname"],
+        "clientIp": device["ip"], "srcIp": device["ip"], "destIp": "45.33.32.156", "protocol": "tcp",
+        "message": "Certificate verification failed: self signed certificate", "serverName": "cdn.badtls.example",
+        "nbarApplication": "SSL", "sourcePort": source_port, "destinationPort": 443, "errorCode": "1", "direction": 1,
     }
 
 def test_cross_source_rule_fires_on_ad_login_burst_then_meraki_alert_same_identity(clean_db):
@@ -262,36 +304,50 @@ def test_cross_source_rule_fires_on_ad_login_burst_then_meraki_alert_same_identi
     for lease in leases:
         upsert_dhcp_lease(lease["mac"], lease["ip"], datetime.fromisoformat(lease["leased_at"]), datetime.fromisoformat(lease["expires_at"]))
 
-    seed_rules()
+    ad_events = generate_benign_ad_events(SEED, identities, devices, count=1000, start_time=START_TIME)
+    meraki_events = generate_benign_meraki_events(SEED, identities, devices, count=1000, start_time=START_TIME)
 
     chosen_identity = identities[0]
     chosen_device = next(d for d in devices if d["primary_identity_id"] == chosen_identity["external_id"])
 
-    # AD side: 5 failed logins for chosen_identity, built directly (not via inject_failed_login_burst_scenario,
-    # which picks its own identity internally and can't be forced to match)
-    ad_events = [_build_failed_login_event(chosen_identity, chosen_device, START_TIME + timedelta(seconds=i)) for i in range(5)]
-    for raw_event in ad_events:
-        result = ingest_ad_events([raw_event])
+    # both sides built directly (inject_failed_login_burst_scenario picks its own identity internally and
+    # can't be forced to match), anchored mid-way through the Meraki stream - AD's benign stream runs far
+    # longer, so this point sits inside both sources' noise
+    burst_start = datetime.fromisoformat(meraki_events[len(meraki_events) // 2]["ts"]) + timedelta(seconds=5)
+    ad_events = ad_events + [_build_failed_login_event(chosen_identity, chosen_device, burst_start + timedelta(seconds=i)) for i in range(5)]
+    # priority "2", not "1": an unblocked priority-1 alert would also fire MERAKI-004 on its own, and this
+    # test is about the cross-source sequence, not a second standalone detection on the same event
+    meraki_events = meraki_events + [_ids_alert_event(chosen_device, burst_start + timedelta(minutes=2), blocked=False, priority="2", sid=1411)]
+
+    replay = [("ad", e, datetime.fromisoformat(e["TimeCreated"])) for e in ad_events]
+    replay += [("meraki", e, datetime.fromisoformat(e["ts"])) for e in meraki_events]
+    replay.sort(key=lambda r: r[2])
+
+    seed_rules()
+
+    for source, raw_event, _ in replay:
+        ingest = ingest_ad_events if source == "ad" else ingest_meraki_events
+        result = ingest([raw_event])
         for normalized_event in result["normalized_events"]:
             evaluate_rules_for_event(normalized_event)
 
-    # Meraki side: one unblocked IDS Alert from the same device's MAC, shortly after
-    meraki_event = _ids_alert_event(client_mac=chosen_device["mac_address"], blocked=False)
-    meraki_event["ts"] = (START_TIME + timedelta(minutes=2)).isoformat()
-    result = ingest_meraki_events([meraki_event])
-    for normalized_event in result["normalized_events"]:
-        evaluate_rules_for_event(normalized_event)
-
     with Session(engine) as session:
-        xsrc_finding = session.exec(select(Finding).where(Finding.rule_id == "XSRC-001")).first()
-        auth_finding = session.exec(select(Finding).where(Finding.rule_id == "AUTH-001")).first()
+        findings = session.exec(select(Finding)).all()
         incidents = session.exec(select(Incident)).all()
         links = session.exec(select(IncidentFinding)).all()
 
-    chosen_identity_db_id = get_identity_by_external_id(chosen_identity["external_id"]).id
+    expected_rule_ids = {"AUTH-001", "XSRC-001"}
+    by_rule = {rule_id: [f for f in findings if f.rule_id == rule_id] for rule_id in expected_rule_ids}
+    other_findings = [f for f in findings if f.rule_id not in expected_rule_ids]
 
-    assert auth_finding is not None
-    assert xsrc_finding is not None
+    for rule_id, rule_findings in by_rule.items():
+        assert len(rule_findings) == 1, rule_id
+    assert other_findings == []
+    auth_finding = by_rule["AUTH-001"][0]
+    xsrc_finding = by_rule["XSRC-001"][0]
+
+    chosen_identity_db_id = get_identity_by_external_id(chosen_identity["external_id"]).id
+    assert auth_finding.identity_id == chosen_identity_db_id
     assert xsrc_finding.identity_id == chosen_identity_db_id
 
     # XSRC-001 is the sequence rule chained off AUTH-001 (group_by identity_id) - its firing should
