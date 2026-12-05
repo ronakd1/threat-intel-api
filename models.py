@@ -105,7 +105,7 @@ class Device(SQLModel, table=True):
     external_id: str = Field(unique=True)
     hostname: str
     device_type: str
-    mac_address: str | None = Field(default=None)
+    mac_address: str | None = Field(default=None, unique=True, index=True)
     primary_identity_id: int | None = Field(default=None, foreign_key="identities.id")
 
 class DHCPLease(SQLModel, table=True):
@@ -113,7 +113,7 @@ class DHCPLease(SQLModel, table=True):
 
     id: int | None = Field(default=None, primary_key=True)
     mac: str
-    ip: str
+    ip: str = Field(index=True)
     leased_at: datetime
     expires_at: datetime
 
