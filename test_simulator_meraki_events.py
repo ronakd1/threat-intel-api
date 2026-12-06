@@ -78,3 +78,21 @@ def test_inject_malicious_file_then_alert_scenario_produces_matching_pair():
     assert alert_event["eventType"] == "IDS Alert"
     assert alert_event["blocked"] is False and alert_event["message"].startswith("MALWARE-CNC")
     assert file_event["clientMac"] == alert_event["clientMac"]
+
+def test_simulator_security_events_endpoint_pages_like_the_real_api():
+    from fastapi.testclient import TestClient
+    from simulator.main import app, MERAKI_EVENTS
+    client = TestClient(app)
+    base = "/sim/meraki/api/v1/organizations/549236/appliance/security/events"
+
+    first = client.get(base, params={"perPage": 3})
+    assert first.status_code == 200
+    assert first.json() == MERAKI_EVENTS[:3]
+    assert 'rel=next' in first.headers["link"] and "startingAfter=3" in first.headers["link"]
+
+    second = client.get(base, params={"perPage": 3, "startingAfter": "3"})
+    assert second.json() == MERAKI_EVENTS[3:6]
+
+    last = client.get(base, params={"perPage": 1000, "startingAfter": str(len(MERAKI_EVENTS) - 2)})
+    assert last.json() == MERAKI_EVENTS[-2:]
+    assert "link" not in last.headers

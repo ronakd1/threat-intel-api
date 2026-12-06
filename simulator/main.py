@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, Response
 from simulator.config import SIMULATOR_SEED, SIMULATOR_INJECT_SCENARIO_AT
 from simulator.inventory import generate_inventory
 from simulator.ad_events import generate_benign_ad_events, inject_failed_login_burst_scenario
@@ -38,10 +38,13 @@ def get_defender_events(cursor: str | None = None, limit: int = 100):
     next_cursor = str(next_offset) if next_offset < len(DEFENDER_EVENTS) else None
     return {"events": batch, "next_cursor": next_cursor}
 
-@app.get("/sim/meraki/events")
-def get_meraki_events(cursor: str | None = None, limit: int = 100):
-    offset = int(cursor) if cursor else 0
-    batch = MERAKI_EVENTS[offset:offset + limit]
+# mirrors GET /organizations/{organizationId}/appliance/security/events: bare array, next page via Link header
+@app.get("/sim/meraki/api/v1/organizations/{organization_id}/appliance/security/events")
+def get_meraki_security_events(organization_id: str, request: Request, response: Response, perPage: int = 100, startingAfter: str | None = None):
+    offset = int(startingAfter) if startingAfter else 0
+    batch = MERAKI_EVENTS[offset:offset + perPage]
     next_offset = offset + len(batch)
-    next_cursor = str(next_offset) if next_offset < len(MERAKI_EVENTS) else None
-    return {"events": batch, "next_cursor": next_cursor}
+    if next_offset < len(MERAKI_EVENTS):
+        next_url = request.url.include_query_params(perPage=perPage, startingAfter=str(next_offset))
+        response.headers["Link"] = f"<{next_url}>; rel=next"
+    return batch

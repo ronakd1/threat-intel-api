@@ -3,7 +3,8 @@ import json
 from datetime import datetime
 from typing import Protocol, TypedDict
 import requests
-from config import SIMULATOR_URL
+from urllib.parse import urlparse, parse_qs
+from config import SIMULATOR_URL, MERAKI_ORG_ID
 from database import upsert_identity, upsert_device, upsert_dhcp_lease, insert_security_event, insert_normalized_event, get_identity_by_username, get_identity_by_external_id, security_event_exists, get_device_by_mac, get_device_by_ip_at_time
 from normalization import normalize_ad_event, normalize_defender_event, normalize_meraki_event
 
@@ -135,12 +136,14 @@ def ingest_defender_events(events: list[dict]) -> dict:
 class MerakiConnector:
     source = "meraki"
 
+    # real Dashboard API paging: cursor is the startingAfter token from the Link header's rel=next
     def fetch(self, cursor: str | None) -> EventBatch:
-        params = {"cursor": cursor} if cursor else {}
-        response = requests.get(f"{SIMULATOR_URL}/sim/meraki/events", params=params, timeout=10)
+        params = {"perPage": 100, "startingAfter": cursor} if cursor else {"perPage": 100}
+        response = requests.get(f"{SIMULATOR_URL}/sim/meraki/api/v1/organizations/{MERAKI_ORG_ID}/appliance/security/events", params=params, timeout=10)
         response.raise_for_status()
-        data = response.json()
-        return {"events": data["events"], "next_cursor": data["next_cursor"]}
+        next_url = response.links.get("next", {}).get("url")
+        next_cursor = parse_qs(urlparse(next_url).query).get("startingAfter", [None])[0] if next_url else None
+        return {"events": response.json(), "next_cursor": next_cursor}
 
 def _external_meraki_event_id(raw_event: dict) -> str:
     fingerprint = f"{raw_event['eventType']}:{raw_event['ts']}:{raw_event.get('clientMac') or raw_event.get('clientIp', '')}:{json.dumps(raw_event, sort_keys=True)}"

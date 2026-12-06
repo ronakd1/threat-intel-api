@@ -89,33 +89,34 @@ def _mock_defender_get(url, params=None, timeout=10):
 
 def _meraki_event(index: int, time: datetime):
     return {
-        "ts": time.isoformat(),
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
         "eventType": "IDS Alert",
-        "deviceMac": "aa:bb:cc:00:ff:01",
+        "deviceMac": "aa:bb:cc:dd:ee:1d",
         "clientMac": f"aa:bb:cc:11:22:{index:02x}",
-        "srcIp": f"10.0.2.{10 + index}",
-        "destIp": f"203.0.113.{10 + index}",
-        "protocol": "TCP",
-        "classification": "Not Suspicious Traffic",
+        "srcIp": f"10.10.20.{10 + index}:5{1000 + index}",
+        "destIp": f"203.0.113.{10 + index}:443",
+        "protocol": "tcp/ip",
         "priority": "3",
-        "message": "informational: DNS query observed",
-        "signature": "SNORT: DNS query response",
-        "sigSource": "default",
-        "ruleId": f"1:{1000000 + index}:1",
+        "classification": "3",
         "blocked": False,
+        "message": "PROTOCOL-DNS dns response for rfc1918 10/8 address detected",
+        "signature": "1:13249:9",
+        "sigSource": "",
+        "ruleId": "meraki:intrusion/snort/GID/1/SID/13249",
     }
 
 ALL_MERAKI_EVENTS = [_meraki_event(i, BASE_TIME + timedelta(minutes=i)) for i in range(3)]
 
+# real Dashboard API paging: bare array body, next page in the Link header
 def _mock_meraki_get(url, params=None, timeout=10):
     response = MagicMock()
     response.raise_for_status.return_value = None
 
-    cursor = int(params["cursor"]) if params and params.get("cursor") else 0
+    cursor = int(params["startingAfter"]) if params and params.get("startingAfter") else 0
     batch = ALL_MERAKI_EVENTS[cursor:cursor + 2]
     next_offset = cursor + len(batch)
-    next_cursor = str(next_offset) if next_offset < len(ALL_MERAKI_EVENTS) else None
-    response.json.return_value = {"events": batch, "next_cursor": next_cursor}
+    response.json.return_value = batch
+    response.links = {"next": {"url": f"{url}?perPage=2&startingAfter={next_offset}", "rel": "next"}} if next_offset < len(ALL_MERAKI_EVENTS) else {}
 
     return response
 

@@ -345,3 +345,27 @@ def test_ingest_meraki_events_is_idempotent_on_replay(clean_db):
     with Session(engine) as session:
         count = session.exec(select(func.count()).select_from(NormalizedEvent)).one()
     assert count == 1
+
+def _link_response(events, link=None):
+    response = MagicMock()
+    response.raise_for_status.return_value = None
+    response.json.return_value = events
+    response.links = {"next": {"url": link, "rel": "next"}} if link else {}
+    return response
+
+def test_meraki_connector_reads_next_cursor_from_link_header():
+    from connectors import MerakiConnector
+    link = "http://sim/sim/meraki/api/v1/organizations/549236/appliance/security/events?perPage=100&startingAfter=100"
+    with patch("connectors.requests.get", return_value=_link_response([_ids_alert_event()], link)) as get:
+        batch = MerakiConnector().fetch("0")
+    assert batch == {"events": [_ids_alert_event()], "next_cursor": "100"}
+    url = get.call_args.args[0]
+    assert url.endswith("/sim/meraki/api/v1/organizations/549236/appliance/security/events")
+    assert get.call_args.kwargs["params"] == {"perPage": 100, "startingAfter": "0"}
+
+def test_meraki_connector_has_no_next_cursor_without_link_header():
+    from connectors import MerakiConnector
+    with patch("connectors.requests.get", return_value=_link_response([])) as get:
+        batch = MerakiConnector().fetch(None)
+    assert batch == {"events": [], "next_cursor": None}
+    assert get.call_args.kwargs["params"] == {"perPage": 100}

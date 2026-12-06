@@ -38,3 +38,5 @@ ACCESS_TOKEN_EXPIRE_MINUTES = 30
 
 if not SECRET_KEY:
     raise RuntimeError("JWT_SECRET_KEY is missing")
+
+MERAKI_ORG_ID = os.getenv("MERAKI_ORG_ID", "549236")
