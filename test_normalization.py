@@ -1,6 +1,6 @@
 import pytest
 from datetime import datetime, timezone
-from normalization import normalize_ip, normalize_domain, normalize_url, normalize_hash, normalize_cidr, normalize_ad_event, normalize_defender_event, normalize_meraki_event, _canonical_hostname
+from normalization import normalize_ip, normalize_domain, normalize_url, normalize_hash, normalize_cidr, normalize_ad_event, normalize_defender_event, normalize_meraki_event, _canonical_hostname, normalize_meraki_syslog_line
 
 def test_normalize_ip_returns_type_and_canonical_value():
     result = normalize_ip("8.8.8.8")
@@ -340,3 +340,38 @@ def test_normalize_ad_event_computer_fallback_uses_short_hostname():
     event = _ad_event(4624)
     event["EventData"]["WorkstationName"] = "-"
     assert normalize_ad_event(event)["hostname"] == "dc01"
+
+SYSLOG_FW = "<134>1 1767268804.223456789 mx-edge firewall src=10.10.30.8 dst=8.8.8.8 mac=AA:BB:CC:DD:EE:08 protocol=udp sport=61001 dport=53 pattern: deny all"
+SYSLOG_URL = "<134>1 1767268805.323456789 mx-edge urls src=10.10.20.5:52345 dst=142.250.72.14:443 mac=AA:BB:CC:DD:EE:05 request: GET https://classroom.google.com/"
+
+def test_normalize_meraki_syslog_firewall_line():
+    n = normalize_meraki_syslog_line(SYSLOG_FW)
+    assert (n["category"], n["action"], n["outcome"], n["event_type"]) == ("network_connection", "connection", "denied", "firewall")
+    assert (n["src_ip"], n["dst_ip"], n["mac"]) == ("10.10.30.8", "8.8.8.8", "aa:bb:cc:dd:ee:08")
+    assert n["attributes"] == {"mac": "AA:BB:CC:DD:EE:08", "protocol": "udp", "sport": 61001, "dport": 53, "pattern": "deny all", "dst_internal": False}
+    assert n["event_time"] == datetime(2026, 1, 1, 12, 0, 4, 223456, tzinfo=timezone.utc)
+
+def test_normalize_meraki_syslog_firewall_allow_to_internal():
+    n = normalize_meraki_syslog_line(SYSLOG_FW.replace("dst=8.8.8.8", "dst=10.10.10.53").replace("deny all", "allow all"))
+    assert n["outcome"] == "allowed" and n["attributes"]["dst_internal"] is True
+
+def test_normalize_meraki_syslog_url_line():
+    n = normalize_meraki_syslog_line(SYSLOG_URL)
+    assert (n["category"], n["action"], n["outcome"], n["event_type"]) == ("web_request", "http_request", "observed", "url")
+    assert (n["src_ip"], n["dst_ip"]) == ("10.10.20.5", "142.250.72.14")
+    a = n["attributes"]
+    assert (a["method"], a["url"], a["domain"]) == ("GET", "https://classroom.google.com/", "classroom.google.com")
+    assert (a["sport"], a["dport"], a["dst_internal"]) == (52345, 443, False)
+
+@pytest.mark.parametrize("bad", [
+    "garbage",
+    "",
+    SYSLOG_FW.replace(" firewall ", " events "),
+    SYSLOG_FW.replace("src=10.10.30.8 ", ""),
+    SYSLOG_FW.replace(" pattern: deny all", ""),
+    SYSLOG_URL.replace(" request: GET https://classroom.google.com/", ""),
+    SYSLOG_FW.replace("dport=53", "dport=fifty"),
+])
+def test_normalize_meraki_syslog_rejects_malformed_lines(bad):
+    with pytest.raises(ValueError):
+        normalize_meraki_syslog_line(bad)

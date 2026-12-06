@@ -1,5 +1,5 @@
 import re
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from ipaddress import ip_address, ip_network
 from urllib.parse import urlsplit, urlunsplit
 
@@ -170,6 +170,71 @@ def normalize_meraki_event(raw_payload: dict) -> dict:
         "event_time": datetime.fromisoformat(raw_payload["ts"]),
         "client_mac": client_mac.lower() if client_mac else None,
         "client_ip": raw_payload.get("clientIp"),
+    }
+
+# Meraki MX syslog (RFC 5424 prefix as a collector receives it): "<134>1 <epoch.nanos> <device> <type> <body>"
+MERAKI_SYSLOG_HEADER = re.compile(r"^<\d+>1 (\d+)\.(\d+) (\S+) (firewall|urls) (.+)$")
+INTERNAL_NETWORK = ip_network("10.10.0.0/16")
+
+def _syslog_pairs(body: str) -> dict:
+    pairs = {}
+    for token in body.split():
+        key, sep, value = token.partition("=")
+        if not sep:
+            raise ValueError(f"bad syslog token: {token}")
+        pairs[key] = value
+    return pairs
+
+def _syslog_port(value: str) -> int:
+    if not value.isdigit():
+        raise ValueError(f"bad port: {value}")
+    return int(value)
+
+def normalize_meraki_syslog_line(line: str) -> dict:
+    match = MERAKI_SYSLOG_HEADER.match(line)
+    if not match:
+        raise ValueError("not a meraki firewall/urls syslog line")
+    seconds, fraction, _device, kind, body = match.groups()
+    event_time = datetime.fromtimestamp(int(seconds), timezone.utc) + timedelta(microseconds=int(fraction[:6].ljust(6, "0")))
+
+    marker = " pattern: " if kind == "firewall" else " request: "
+    fields, sep, tail = body.partition(marker)
+    if not sep:
+        raise ValueError(f"missing{marker.rstrip()}")
+    pairs = _syslog_pairs(fields)
+    try:
+        src, dst, mac = pairs["src"], pairs["dst"], pairs["mac"]
+    except KeyError as missing:
+        raise ValueError(f"missing {missing}")
+
+    src_ip, sport = _split_host_port(src)
+    dst_ip, dport = _split_host_port(dst)
+    attributes = {"mac": mac}
+
+    if kind == "firewall":
+        attributes.update({"protocol": pairs.get("protocol"), "sport": _syslog_port(pairs.get("sport", "")), "dport": _syslog_port(pairs.get("dport", "")), "pattern": tail})
+        category, action, event_type = "network_connection", "connection", "firewall"
+        outcome = "denied" if tail.startswith("deny") else "allowed"
+    else:
+        method, _, url = tail.partition(" ")
+        if not url:
+            raise ValueError("missing request url")
+        attributes.update({"sport": sport, "dport": dport, "method": method, "url": url, "domain": urlsplit(url).hostname})
+        category, action, event_type, outcome = "web_request", "http_request", "url", "observed"
+
+    attributes["dst_internal"] = ip_address(dst_ip) in INTERNAL_NETWORK
+
+    return {
+        "category": category,
+        "action": action,
+        "outcome": outcome,
+        "username": None,
+        "src_ip": src_ip,
+        "dst_ip": dst_ip,
+        "mac": mac.lower(),
+        "event_type": event_type,
+        "attributes": attributes,
+        "event_time": event_time,
     }
 
 def normalize_ad_event(raw_payload: dict) -> dict:
