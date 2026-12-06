@@ -1,6 +1,6 @@
 import pytest
 from datetime import datetime, timezone
-from normalization import normalize_ip, normalize_domain, normalize_url, normalize_hash, normalize_cidr, normalize_ad_event, normalize_defender_event, normalize_meraki_event
+from normalization import normalize_ip, normalize_domain, normalize_url, normalize_hash, normalize_cidr, normalize_ad_event, normalize_defender_event, normalize_meraki_event, _canonical_hostname
 
 def test_normalize_ip_returns_type_and_canonical_value():
     result = normalize_ip("8.8.8.8")
@@ -244,7 +244,7 @@ def test_normalize_defender_event_maps_core_fields():
     assert result["action"] == "process_created"
     assert result["outcome"] == "observed"
     assert result["username"] == "jane.doe"
-    assert result["hostname"] == "ws-001.corp.local"
+    assert result["hostname"] == "ws-001"
     assert result["src_ip"] is None
     assert result["event_time"] == datetime(2026, 1, 1, 12, 0, 3, 123456, tzinfo=timezone.utc)
 
@@ -319,3 +319,18 @@ def test_normalize_meraki_event_does_not_duplicate_top_level_fields_into_attribu
     attributes = normalize_meraki_event(_ids_alert_event())["attributes"]
     assert "ts" not in attributes
     assert "eventType" not in attributes
+
+def test_canonical_hostname_strips_domain_and_lowercases():
+    assert _canonical_hostname("WS-001.corp.local") == "ws-001"
+    assert _canonical_hostname("ws-001") == "ws-001"
+    assert _canonical_hostname("-") is None
+    assert _canonical_hostname("") is None
+    assert _canonical_hostname(None) is None
+
+def test_normalize_defender_event_uses_short_hostname():
+    assert normalize_defender_event(_defender_event())["hostname"] == "ws-001"
+
+def test_normalize_ad_event_computer_fallback_uses_short_hostname():
+    event = _ad_event(4624)
+    event["EventData"]["WorkstationName"] = "-"
+    assert normalize_ad_event(event)["hostname"] == "dc01"

@@ -73,6 +73,12 @@ def _ad_attributes(event_id: int, event_data: dict, **extra):
     attributes.update(extra)
     return attributes
 
+# one host form across sources so cross-source rules can group_by hostname; raw payload keeps the FQDN
+def _canonical_hostname(name: str | None):
+    if not name or name == "-":
+        return None
+    return name.split(".", 1)[0].lower()
+
 # MDE DeviceProcessEvents columns
 DEFENDER_ATTRIBUTE_FIELDS = (
     "DeviceId", "ActionType", "FileName", "FolderPath", "SHA256", "ProcessId", "ProcessCommandLine",
@@ -89,7 +95,7 @@ def normalize_defender_event(raw_payload: dict) -> dict:
         "action": "process_created",
         "outcome": "observed",
         "username": raw_payload["AccountName"],
-        "hostname": raw_payload["DeviceName"],
+        "hostname": _canonical_hostname(raw_payload["DeviceName"]),
         "src_ip": None,
         "attributes": _defender_attributes(raw_payload),
         "event_time": datetime.fromisoformat(raw_payload["Timestamp"]),
@@ -181,9 +187,7 @@ def normalize_ad_event(raw_payload: dict) -> dict:
 
     outcome = "success" if event_id == 4624 else "failure"
 
-    hostname = event_data.get("WorkstationName")
-    if not hostname or hostname == "-":
-        hostname = raw_payload.get("Computer")
+    hostname = _canonical_hostname(event_data.get("WorkstationName")) or _canonical_hostname(raw_payload.get("Computer"))
 
     extra = {"logon_id": event_data.get("TargetLogonId")} if event_id == 4624 else {}
     attributes = _ad_attributes(event_id, event_data, **extra)

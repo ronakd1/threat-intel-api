@@ -153,9 +153,9 @@ def test_defender_rule_engine_against_realistic_process_replay(clean_db):
     assert found["DEFEND-010"].hostname == shadow_host
     assert found["DEFEND-015"].hostname == shadow_host
 
-    assert found["DEFEND-012"].hostname == f"{discovery_device['hostname']}.corp.local"
+    assert found["DEFEND-012"].hostname == discovery_device["hostname"]
     assert len(found["DEFEND-012"].evidence_event_ids) == 3
-    assert found["DEFEND-013"].hostname == f"{volume_device['hostname']}.corp.local"
+    assert found["DEFEND-013"].hostname == volume_device["hostname"]
     assert len(found["DEFEND-013"].evidence_event_ids) == 10
 
     assert len(incidents) == 2
