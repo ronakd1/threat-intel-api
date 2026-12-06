@@ -5,7 +5,7 @@ from simulator.inventory import generate_inventory
 from simulator.ad_events import generate_benign_ad_events, inject_failed_login_burst_scenario
 from simulator.defender_events import generate_benign_defender_events, inject_lolbin_then_persistence_scenario
 from simulator.meraki_events import generate_benign_meraki_events, inject_malicious_file_then_alert_scenario
-from simulator.meraki_syslog import generate_benign_meraki_syslog, inject_lateral_scan_scenario, inject_beaconing_scenario, inject_known_bad_ip_scenario, FALLBACK_BAD_IP
+from simulator.meraki_syslog import generate_benign_meraki_syslog, inject_lateral_scan_scenario, inject_beaconing_scenario, inject_known_bad_ip_scenario, load_known_bad_ip
 
 app = FastAPI()
 
@@ -21,7 +21,7 @@ if SIMULATOR_INJECT_SCENARIO_AT is not None:
     MERAKI_EVENTS = inject_malicious_file_then_alert_scenario(MERAKI_EVENTS, SIMULATOR_SEED, IDENTITIES, DEVICES, SIMULATOR_INJECT_SCENARIO_AT)
     MERAKI_SYSLOG_LINES = inject_lateral_scan_scenario(MERAKI_SYSLOG_LINES, SIMULATOR_SEED, IDENTITIES, DEVICES, SIMULATOR_INJECT_SCENARIO_AT)
     MERAKI_SYSLOG_LINES = inject_beaconing_scenario(MERAKI_SYSLOG_LINES, SIMULATOR_SEED, IDENTITIES, DEVICES, SIMULATOR_INJECT_SCENARIO_AT)
-    MERAKI_SYSLOG_LINES = inject_known_bad_ip_scenario(MERAKI_SYSLOG_LINES, SIMULATOR_SEED, IDENTITIES, DEVICES, SIMULATOR_INJECT_SCENARIO_AT, FALLBACK_BAD_IP)
+    MERAKI_SYSLOG_LINES = inject_known_bad_ip_scenario(MERAKI_SYSLOG_LINES, SIMULATOR_SEED, IDENTITIES, DEVICES, SIMULATOR_INJECT_SCENARIO_AT, load_known_bad_ip(SIMULATOR_SEED))
 
 @app.get("/sim/ad/inventory")
 def get_inventory():

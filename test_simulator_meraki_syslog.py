@@ -86,3 +86,20 @@ def test_simulator_syslog_endpoint_pages_lines():
     assert first == {"lines": MERAKI_SYSLOG_LINES[:5], "next_cursor": "5"}
     last = client.get("/sim/meraki/syslog", params={"cursor": str(len(MERAKI_SYSLOG_LINES) - 1)}).json()
     assert last == {"lines": MERAKI_SYSLOG_LINES[-1:], "next_cursor": None}
+
+def test_load_known_bad_ip_picks_a_feed_ip(clean_db):
+    from database import upsert_indicator
+    from simulator.meraki_syslog import load_known_bad_ip
+    for ip in ("198.51.100.7", "198.51.100.8"):
+        upsert_indicator("ipv4", ip, datetime(2026, 1, 1, tzinfo=timezone.utc))
+    picked = load_known_bad_ip(42)
+    assert picked in ("198.51.100.7", "198.51.100.8")
+    assert load_known_bad_ip(42) == picked
+
+def test_load_known_bad_ip_falls_back_with_no_feed_ips(clean_db):
+    from simulator.meraki_syslog import load_known_bad_ip, FALLBACK_BAD_IP
+    assert load_known_bad_ip(42) == FALLBACK_BAD_IP
+
+def test_load_known_bad_ip_falls_back_when_database_is_unreachable():
+    from simulator.meraki_syslog import load_known_bad_ip, FALLBACK_BAD_IP
+    assert load_known_bad_ip(42, database_url="postgresql+psycopg://tip:nope@127.0.0.1:1/tip") == FALLBACK_BAD_IP

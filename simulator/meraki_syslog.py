@@ -1,4 +1,7 @@
+import os
 import random
+from sqlalchemy import create_engine, text
+from sqlalchemy.exc import SQLAlchemyError
 from datetime import datetime, timedelta, timezone
 from simulator.inventory import INTERNAL_DNS_IP, MX_HOSTNAME
 
@@ -113,3 +116,16 @@ def inject_known_bad_ip_scenario(lines: list[str], seed: int, identities: list[d
     device = _injector_device(devices, seed, 3)
     time = line_time(lines[at_index]) + timedelta(seconds=1)
     return _insert(lines, at_index, [build_firewall_line(rng, time, device, bad_ip, "tcp", 443, True)])
+
+# read-only peek at the main DB's threat-feed IPs so MERAKI-022 fires in the live demo; the simulator still
+# runs standalone - any failure or an empty feed falls back to a fixed documentation address
+def load_known_bad_ip(seed: int, database_url: str | None = None) -> str:
+    url = database_url or os.getenv("DATABASE_URL", "postgresql+psycopg://tip:local_dev_password@localhost:5432/tip")
+    try:
+        engine = create_engine(url, connect_args={"connect_timeout": 2})
+        with engine.connect() as connection:
+            rows = connection.execute(text("SELECT canonical_value FROM indicators WHERE type IN ('ipv4', 'ipv6') ORDER BY id LIMIT 50")).scalars().all()
+        engine.dispose()
+    except SQLAlchemyError:
+        return FALLBACK_BAD_IP
+    return random.Random(seed).choice(rows) if rows else FALLBACK_BAD_IP
