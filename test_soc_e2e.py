@@ -219,12 +219,12 @@ def test_meraki_rule_engine_against_realistic_network_replay(clean_db):
         incidents = session.exec(select(Incident)).all()
         links = session.exec(select(IncidentFinding)).all()
 
-    # Each injected chain independently satisfies a match-kind rule as well as the burst/sequence
-    # rule tracking it: MERAKI-009 fires on the malicious file_scanned event itself, and MERAKI-012
-    # fires on the unblocked ids_alert that follows it from the same identity within the window -
-    # same double-firing shape as AD's AUTH-001+AUTH-002 and Defender's DEFEND-009+DEFEND-014.
-    # MERAKI-015 comes from the direct-built TLS burst above, not from either injector.
-    expected_rule_ids = {"MERAKI-006", "MERAKI-009", "MERAKI-012", "MERAKI-015"}
+    # The injected dropper (invoice_8812.exe, MS_EXE, AMP verdict Malicious) trips MERAKI-009/010/011 on
+    # the one file_scanned event; the unblocked priority-1 MALWARE-CNC beacon that follows trips
+    # MERAKI-001/004 on its own and MERAKI-012 as the sequence after MERAKI-009 - same double-firing
+    # shape as AD's AUTH-001+AUTH-002 and Defender's DEFEND-009+DEFEND-014. MERAKI-006 comes from the
+    # IDS burst injector, MERAKI-015 from the direct-built TLS burst above.
+    expected_rule_ids = {"MERAKI-001", "MERAKI-004", "MERAKI-006", "MERAKI-009", "MERAKI-010", "MERAKI-011", "MERAKI-012", "MERAKI-015"}
     by_rule = {rule_id: [f for f in findings if f.rule_id == rule_id] for rule_id in expected_rule_ids}
     other_findings = [f for f in findings if f.rule_id not in expected_rule_ids]
 
@@ -279,18 +279,18 @@ def _build_failed_login_event(identity: dict, device: dict, time) -> dict:
 def _ids_alert_event(device: dict, time, blocked: bool, priority: str, sid: int) -> dict:
     return {
         "ts": _meraki_ts(time), "eventType": "IDS Alert", "deviceMac": MX_DEVICE_MAC,
-        "clientMac": device["mac_address"], "srcIp": device["ip"], "destIp": "185.220.101.7", "protocol": "tcp",
-        "classification": "Potentially Bad Traffic", "priority": priority, "message": "GPL SNMP public access tcp",
-        "signature": "GPL SNMP public access tcp", "sigSource": "IDS-Alert", "ruleId": f"meraki:intrusion/snort/GID/1/SID/{sid}",
-        "blocked": blocked,
+        "clientMac": device["mac_address"], "srcIp": f"{device['ip']}:{50000 + sid % 10000}", "destIp": "185.220.101.7:443",
+        "protocol": "tcp/ip", "priority": priority, "classification": "30", "blocked": blocked,
+        "message": "POLICY-OTHER HTTP request by IPv4 address attempt", "signature": f"1:{sid}:1", "sigSource": "",
+        "ruleId": f"meraki:intrusion/snort/GID/1/SID/{sid}",
     }
 
 def _tls_decrypt_alert_event(device: dict, time, source_port: int) -> dict:
     return {
-        "ts": _meraki_ts(time), "eventType": "TLS Decrypt Alert", "clientName": device["hostname"],
-        "clientIp": device["ip"], "srcIp": device["ip"], "destIp": "45.33.32.156", "protocol": "tcp",
-        "message": "Certificate verification failed: self signed certificate", "serverName": "cdn.badtls.example",
-        "nbarApplication": "SSL", "sourcePort": source_port, "destinationPort": 443, "errorCode": "1", "direction": 1,
+        "ts": _meraki_ts(time), "eventType": "TLS Decrypt Alert", "deviceMac": MX_DEVICE_MAC, "clientName": device["hostname"],
+        "clientIp": device["ip"], "srcIp": f"{device['ip']}:{source_port}", "destIp": "17.248.150.20:443", "protocol": "tcp",
+        "sourcePort": source_port, "destinationPort": 443, "message": "Connection to destination failed to be decrypted",
+        "errorCode": 0, "serverName": "gateway.icloud.com", "direction": 2, "nbarApplication": "icloud",
     }
 
 def test_cross_source_rule_fires_on_ad_login_burst_then_meraki_alert_same_identity(clean_db):

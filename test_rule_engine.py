@@ -778,3 +778,52 @@ def test_duration_rule_matches_integer_attribute_and_correlation_via_db_path(cle
     assert len(findings) == 1
     assert findings[0].rule_id == "PROC-SESSION-002"
     assert findings[0].evidence_event_ids == [start_event.id, end_event.id]
+
+def _meraki_ids(message, priority="2", blocked=True, signature="1:23179:4"):
+    gid, sid, _ = signature.split(":")
+    return {"ts": "2026-03-01T10:00:00.000000Z", "eventType": "IDS Alert", "deviceMac": "aa:bb:cc:dd:ee:1d",
+            "clientMac": "de:ad:00:00:00:01", "srcIp": "10.10.20.15:51544", "destIp": "198.51.100.23:443",
+            "protocol": "tcp/ip", "priority": priority, "classification": "18", "blocked": blocked, "message": message,
+            "signature": signature, "sigSource": "", "ruleId": f"meraki:intrusion/snort/GID/{gid}/SID/{sid}"}
+
+def _meraki_file(uri, file_type, disposition="Clean", action="Allowed", canonical_name=""):
+    return {"ts": "2026-03-01T10:00:00.000000Z", "eventType": "File Scanned", "clientName": "ws-099",
+            "clientMac": "de:ad:00:00:00:02", "clientIp": "10.10.20.99", "srcIp": "10.10.20.99", "destIp": "198.51.100.23",
+            "protocol": "http", "uri": uri, "canonicalName": canonical_name, "destinationPort": 80, "fileHash": "b" * 64,
+            "fileType": file_type, "fileSizeBytes": 120000, "disposition": disposition, "action": action}
+
+def _meraki_tls(server_name, port=443):
+    return {"ts": "2026-03-01T10:00:00.000000Z", "eventType": "TLS Decrypt Alert", "deviceMac": "aa:bb:cc:dd:ee:1d",
+            "clientName": "ws-099", "clientIp": "10.10.20.98", "srcIp": "10.10.20.98:51000", "destIp": f"198.51.100.24:{port}",
+            "protocol": "tcp", "sourcePort": 51000, "destinationPort": port,
+            "message": "Connection to destination failed to be decrypted", "errorCode": 0, "serverName": server_name,
+            "direction": 2, "nbarApplication": "ssl"}
+
+MERAKI_MATCH_CASES = [
+    ({"MERAKI-001"}, _meraki_ids("MALWARE-CNC Win.Trojan.Agent variant outbound connection")),
+    ({"MERAKI-002"}, _meraki_ids("EXPLOIT-KIT Multiple exploit kit single digit exe detection")),
+    ({"MERAKI-003"}, _meraki_ids("INDICATOR-SCAN SSH brute force login attempt")),
+    ({"MERAKI-004"}, _meraki_ids("POLICY-OTHER HTTP request by IPv4 address attempt", priority="1", blocked=False)),
+    ({"MERAKI-005"}, _meraki_ids("INDICATOR-COMPROMISE Suspicious .tk dns query")),
+    ({"MERAKI-007"}, _meraki_ids("SENSITIVE-DATA U.S. social security numbers without dashes", signature="138:5:1")),
+    ({"MERAKI-008"}, _meraki_ids("BLACKLIST User-Agent known malicious user agent BOT/0.1")),
+    ({"MERAKI-009"}, _meraki_file("http://dl.example.net/tools.zip", "ZIP", "Malicious", "Blocked", "W32.Agent.Trojan::1201")),
+    ({"MERAKI-010"}, _meraki_file("http://mail.example.net/invoice_2231.pdf", "PDF")),
+    ({"MERAKI-011"}, _meraki_file("http://dl.example.net/setup.exe", "MS_EXE")),
+    ({"MERAKI-013"}, _meraki_tls("c2-node.duckdns.org")),
+    ({"MERAKI-014"}, _meraki_tls("updates.example.net", port=8443)),
+    (set(), _meraki_ids("POLICY-OTHER HTTP request by IPv4 address attempt", priority="1", blocked=True)),
+    (set(), _meraki_file("https://docs.google.com/viewer/report.pdf", "PDF")),
+    (set(), _meraki_tls("gateway.icloud.com")),
+]
+
+def test_meraki_match_rules_fire_on_real_format_events(clean_db):
+    from rules_seed import seed_rules
+    from connectors import ingest_meraki_events
+
+    seed_rules()
+    for expected, raw_event in MERAKI_MATCH_CASES:
+        findings = []
+        for event in ingest_meraki_events([raw_event])["normalized_events"]:
+            findings += evaluate_rules_for_event(event)
+        assert {f.rule_id for f in findings} == expected, raw_event.get("message") or raw_event.get("uri") or raw_event.get("serverName")

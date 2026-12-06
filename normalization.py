@@ -106,12 +106,14 @@ IDS_ALERT_ATTRIBUTE_FIELDS = (
     "deviceMac", "clientMac", "srcIp", "destIp", "protocol", "classification", "priority", "message",
     "signature", "sigSource", "ruleId", "blocked",
 )
+# vendor "action" (Allowed/Blocked) is stored as vendor_action - a bare "action" key is shadowed by the
+# NormalizedEvent.action column during rule matching
 FILE_SCANNED_ATTRIBUTE_FIELDS = (
     "clientName", "clientMac", "clientIp", "srcIp", "destIp", "protocol", "uri", "canonicalName",
-    "destinationPort", "fileHash", "fileType", "disposition", "action", "fileSizeBytes",
+    "destinationPort", "fileHash", "fileType", "disposition", "fileSizeBytes",
 )
 TLS_DECRYPT_ALERT_ATTRIBUTE_FIELDS = (
-    "clientName", "clientIp", "srcIp", "destIp", "protocol", "message", "serverName", "nbarApplication",
+    "deviceMac", "clientName", "clientIp", "srcIp", "destIp", "protocol", "message", "serverName", "nbarApplication",
     "sourcePort", "destinationPort", "errorCode", "direction",
 )
 
@@ -127,20 +129,46 @@ MERAKI_ACTIONS = {
     "TLS Decrypt Alert": "tls_decrypt_alert",
 }
 
-def _meraki_attributes(event_type: str, raw_payload: dict):
-    return {field: raw_payload[field] for field in MERAKI_ATTRIBUTE_FIELDS[event_type] if field in raw_payload}
+# IDS/TLS carry "ip:port", File Scanned a bare ip
+def _split_host_port(value: str):
+    host, sep, port = value.rpartition(":")
+    if sep and port.isdigit() and host.count(".") == 3:
+        return host, int(port)
+    return value, None
+
+def _meraki_outcome(event_type: str, raw_payload: dict):
+    if event_type == "IDS Alert":
+        return "blocked" if raw_payload["blocked"] else "allowed"
+    if event_type == "File Scanned":
+        return raw_payload["action"].lower()
+    return "failed"
 
 def normalize_meraki_event(raw_payload: dict) -> dict:
     event_type = raw_payload["eventType"]
+    src_ip, sport = _split_host_port(raw_payload["srcIp"])
+    dst_ip, dport = _split_host_port(raw_payload["destIp"])
+
+    attributes = {field: raw_payload[field] for field in MERAKI_ATTRIBUTE_FIELDS[event_type] if field in raw_payload}
+    sport = raw_payload.get("sourcePort", sport)
+    dport = raw_payload.get("destinationPort", dport)
+    if sport is not None:
+        attributes["sport"] = sport
+    if dport is not None:
+        attributes["dport"] = dport
+    if event_type == "File Scanned":
+        attributes["vendor_action"] = raw_payload["action"]
+
+    client_mac = raw_payload.get("clientMac")
     return {
         "category": "network_security",
         "action": MERAKI_ACTIONS[event_type],
-        "outcome": "observed",
+        "outcome": _meraki_outcome(event_type, raw_payload),
         "username": None,
-        "src_ip": raw_payload["srcIp"],
-        "attributes": _meraki_attributes(event_type, raw_payload),
+        "src_ip": src_ip,
+        "dst_ip": dst_ip,
+        "attributes": attributes,
         "event_time": datetime.fromisoformat(raw_payload["ts"]),
-        "client_mac": raw_payload.get("clientMac"),
+        "client_mac": client_mac.lower() if client_mac else None,
         "client_ip": raw_payload.get("clientIp"),
     }
 

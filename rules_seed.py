@@ -394,9 +394,9 @@ DEFENDER_PROCESS_RULES: list[dict] = [
 MERAKI_NETWORK_RULES: list[dict] = [
     {
         "rule_id": "MERAKI-001",
-        "title": "IDS alert signature matched a trojan",
+        "title": "IDS alert matched a malware command-and-control signature",
         "logsource": {"category": "network_security"},
-        "selections": {"sel_trojan": {"action": "ids_alert", "message": {"contains": "trojan"}}},
+        "selections": {"sel_trojan": {"action": "ids_alert", "message": {"contains": "MALWARE-CNC"}}},
         "condition": {"kind": "match", "selection": "sel_trojan"},
         "severity": "high",
 
@@ -407,7 +407,7 @@ MERAKI_NETWORK_RULES: list[dict] = [
         "rule_id": "MERAKI-002",
         "title": "IDS alert signature matched an exploit kit",
         "logsource": {"category": "network_security"},
-        "selections": {"sel_exploit_kit": {"action": "ids_alert", "message": {"contains": "exploit kit"}}},
+        "selections": {"sel_exploit_kit": {"action": "ids_alert", "message": {"contains": "EXPLOIT-KIT"}}},
         "condition": {"kind": "match", "selection": "sel_exploit_kit"},
         "severity": "high",
 
@@ -418,7 +418,7 @@ MERAKI_NETWORK_RULES: list[dict] = [
         "rule_id": "MERAKI-003",
         "title": "IDS alert signature matched a network scan",
         "logsource": {"category": "network_security"},
-        "selections": {"sel_scan": {"action": "ids_alert", "message": {"contains": "scan"}}},
+        "selections": {"sel_scan": {"action": "ids_alert", "message": {"contains": "INDICATOR-SCAN"}}},
         "condition": {"kind": "match", "selection": "sel_scan"},
         "severity": "medium",
 
@@ -438,14 +438,14 @@ MERAKI_NETWORK_RULES: list[dict] = [
     },
     {
         "rule_id": "MERAKI-005",
-        "title": "IDS alert signature matched a policy violation",
+        "title": "IDS alert matched an indicator-of-compromise signature",
         "logsource": {"category": "network_security"},
-        "selections": {"sel_policy_violation": {"action": "ids_alert", "message": {"contains": "policy violation"}}},
-        "condition": {"kind": "match", "selection": "sel_policy_violation"},
+        "selections": {"sel_compromise": {"action": "ids_alert", "message": {"contains": "INDICATOR-COMPROMISE"}}},
+        "condition": {"kind": "match", "selection": "sel_compromise"},
         "severity": "medium",
 
-        "mitre_tactics": ["Defense Evasion"],
-        "risk_scenario": "Traffic matched a security-policy-violation signature",
+        "mitre_tactics": ["Command and Control"],
+        "risk_scenario": "Traffic matched a signature for activity typical of an already-compromised host"
     },
     {
         "rule_id": "MERAKI-006",
@@ -464,31 +464,31 @@ MERAKI_NETWORK_RULES: list[dict] = [
     },
     {
         "rule_id": "MERAKI-007",
-        "title": "IDS alert signature matched an information leak",
+        "title": "IDS alert matched a sensitive-data signature",
         "logsource": {"category": "network_security"},
-        "selections": {"sel_info_leak": {"action": "ids_alert", "message": {"contains": "information leak"}}},
+        "selections": {"sel_info_leak": {"action": "ids_alert", "message": {"contains": "SENSITIVE-DATA"}}},
         "condition": {"kind": "match", "selection": "sel_info_leak"},
         "severity": "high",
 
         "mitre_tactics": ["Exfiltration"],
-        "risk_scenario": "Sensitive data leaving the network detected by the IDS",
+        "risk_scenario": "Sensitive data (e.g. student SSNs) leaving the network detected by the IDS",
     },
     {
         "rule_id": "MERAKI-008",
-        "title": "IDS alert signature matched botnet traffic",
+        "title": "IDS alert matched a blocklisted host or user-agent signature",
         "logsource": {"category": "network_security"},
-        "selections": {"sel_botnet": {"action": "ids_alert", "message": {"contains": "botnet"}}},
+        "selections": {"sel_botnet": {"action": "ids_alert", "message": {"contains": "BLACKLIST"}}},
         "condition": {"kind": "match", "selection": "sel_botnet"},
         "severity": "medium",
 
         "mitre_tactics": ["Command and Control"],
-        "risk_scenario": "Botnet command-and-control traffic detected by the IDS",
+        "risk_scenario": "Traffic to a known-bad host or from a known-malicious user agent detected by the IDS",
     },
     {
         "rule_id": "MERAKI-009",
         "title": "File scan flagged a downloaded file as malicious",
         "logsource": {"category": "network_security"},
-        "selections": {"sel_malicious_file": {"action": "file_scanned", "disposition": "malicious"}},
+        "selections": {"sel_malicious_file": {"action": "file_scanned", "disposition": "Malicious"}},
         "condition": {"kind": "match", "selection": "sel_malicious_file"},
         "severity": "high",
 
@@ -496,16 +496,13 @@ MERAKI_NETWORK_RULES: list[dict] = [
         "risk_scenario": "Malware download confirmed by security-appliance file scanning",
     },
     {
-        # the vendor's own File Scanned "action" field (its disposition verb) collides with NormalizedEvent's
-        # top-level action column (always "file_scanned" here); _matches_selection resolves a bare "action"
-        # selection key to the real column first, so a selection meaning the vendor's field would be silently
-        # shadowed and never match. Key on canonicalName instead - a common malware-lure-filename pattern,
-        # and collision-free. Don't reintroduce a selection keyed "action" for the vendor's File Scanned field;
-        # if that signal is ever needed, normalization should write it into attributes under a renamed key.
+        # keys on the requested uri, not canonicalName - canonicalName is AMP's threat name, not a file name.
+        # the vendor's File Scanned "action" lives in attributes as vendor_action (a bare "action" key is
+        # shadowed by NormalizedEvent.action during matching)
         "rule_id": "MERAKI-010",
-        "title": "File scan matched a common invoice-lure filename",
+        "title": "Downloaded file URL matched a common invoice-lure name",
         "logsource": {"category": "network_security"},
-        "selections": {"sel_invoice_lure": {"action": "file_scanned", "canonicalName": {"contains": "invoice"}}},
+        "selections": {"sel_invoice_lure": {"action": "file_scanned", "uri": {"contains": "invoice"}}},
         "condition": {"kind": "match", "selection": "sel_invoice_lure"},
         "severity": "high",
 
@@ -514,9 +511,9 @@ MERAKI_NETWORK_RULES: list[dict] = [
     },
     {
         "rule_id": "MERAKI-011",
-        "title": "File scan observed an executable download",
+        "title": "File scan observed a Windows executable download",
         "logsource": {"category": "network_security"},
-        "selections": {"sel_exe_download": {"action": "file_scanned", "uri": {"contains": ".exe"}}},
+        "selections": {"sel_exe_download": {"action": "file_scanned", "fileType": "MS_EXE"}},
         "condition": {"kind": "match", "selection": "sel_exe_download"},
         "severity": "medium",
 
@@ -536,25 +533,25 @@ MERAKI_NETWORK_RULES: list[dict] = [
     },
     {
         "rule_id": "MERAKI-013",
-        "title": "TLS decrypt alert reported an unsupported cipher",
+        "title": "TLS decrypt failure to a dynamic-DNS host",
         "logsource": {"category": "network_security"},
-        "selections": {"sel_unsupported_cipher": {"action": "tls_decrypt_alert", "message": {"contains": "unsupported cipher"}}},
-        "condition": {"kind": "match", "selection": "sel_unsupported_cipher"},
+        "selections": {"sel_ddns_tls": {"action": "tls_decrypt_alert", "serverName": {"contains": "duckdns.org"}}},
+        "condition": {"kind": "match", "selection": "sel_ddns_tls"},
         "severity": "medium",
 
-        "mitre_tactics": ["Defense Evasion"],
-        "risk_scenario": "Client negotiated an unsupported cipher suite, evading TLS inspection",
+        "mitre_tactics": ["Command and Control"],
+        "risk_scenario": "Encrypted session the MX couldn't inspect, to a free dynamic-DNS name commonly used for C2",
     },
     {
         "rule_id": "MERAKI-014",
-        "title": "TLS decrypt alert reported a decrypt failure",
+        "title": "TLS decrypt failure on a non-standard port",
         "logsource": {"category": "network_security"},
-        "selections": {"sel_decrypt_failed": {"action": "tls_decrypt_alert", "message": {"contains": "decrypt failed"}}},
+        "selections": {"sel_decrypt_failed": {"action": "tls_decrypt_alert", "dport": [4443, 8443, 9001]}},
         "condition": {"kind": "match", "selection": "sel_decrypt_failed"},
         "severity": "medium",
 
         "mitre_tactics": ["Command and Control"],
-        "risk_scenario": "TLS inspection failure, consistent with custom or non-standard encrypted command-and-control",
+        "risk_scenario": "Uninspectable TLS on a non-standard port (9001 is Tor's ORPort), consistent with custom encrypted command-and-control",
     },
     {
         "rule_id": "MERAKI-015",

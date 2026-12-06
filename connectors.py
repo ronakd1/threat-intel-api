@@ -162,21 +162,21 @@ def ingest_meraki_events(events: list[dict]) -> dict:
         if security_event_exists("meraki", external_event_id):
             continue
 
-        raw_event = insert_security_event(
-            source="meraki",
-            external_event_id=external_event_id,
-            occurred_at=normalized["event_time"],
-            event_type="network_security",
-            hostname=None,
-            payload=event,
-        )
-
         if normalized["client_mac"]:
             device = get_device_by_mac(normalized["client_mac"])
         elif normalized["client_ip"]:
             device = get_device_by_ip_at_time(normalized["client_ip"], normalized["event_time"])
         else:
             device = None
+
+        raw_event = insert_security_event(
+            source="meraki",
+            external_event_id=external_event_id,
+            occurred_at=normalized["event_time"],
+            event_type=normalized["action"],
+            hostname=device.hostname if device else None,
+            payload=event,
+        )
 
         normalized_event = insert_normalized_event(
             raw_event_id=raw_event.id,
@@ -188,6 +188,7 @@ def ingest_meraki_events(events: list[dict]) -> dict:
             device_id=device.id if device else None,
             hostname=device.hostname if device else None,
             src_ip=normalized["src_ip"],
+            dst_ip=normalized["dst_ip"],
             severity="low",
             attributes=normalized.get("attributes", {}),
             event_time=normalized["event_time"],

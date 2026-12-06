@@ -2,42 +2,56 @@ import hashlib
 import random
 from datetime import datetime, timedelta, timezone
 
-MX_DEVICE_MAC = "aa:bb:cc:00:ff:01"
+# mx-edge's inventory MAC (device-029); test_simulator_meraki_events pins it to the inventory
+MX_DEVICE_MAC = "aa:bb:cc:dd:ee:1d"
 
-# (message, signature, classification) — benign Snort-style noise, kept free of every
-# MERAKI-001/002/003/004/005/007/008 trigger substring
-IDS_MESSAGES = [
-    ("informational: DNS query observed", "SNORT: DNS query response", "Not Suspicious Traffic"),
-    ("heads up: outbound NTP sync", "SNORT: NTP monitor list query", "Unknown Traffic"),
-    ("informational: TLS handshake completed", "SNORT: TLS client hello", "Not Suspicious Traffic"),
-    ("informational: ICMP echo observed", "SNORT: ICMP PING", "Generic Protocol Command Decode"),
-    ("informational: DHCP lease renewal", "SNORT: DHCP request", "Not Suspicious Traffic"),
-    ("informational: ARP broadcast observed", "SNORT: ARP request", "Unknown Traffic"),
+# (message, signature GID:SID:REV, classification) — routine school traffic Snort flags at low priority,
+# none in a category any MERAKI rule keys on
+BENIGN_IDS_SIGNATURES = [
+    ("PROTOCOL-DNS dns response for rfc1918 10/8 address detected", "1:13249:9", "3"),
+    ("POLICY-OTHER HTTP request by IPv4 address attempt", "1:23179:4", "30"),
+    ("POLICY-SOCIAL Discord client traffic detected", "1:51341:2", "3"),
+    ("BROWSER-PLUGINS Java Web Start launch attempt", "1:24479:3", "4"),
+    ("FILE-IDENTIFY Portable Network Graphics file magic detected", "1:16399:11", "30"),
+    ("POLICY-OTHER Remote desktop software TeamViewer traffic", "1:44723:2", "3"),
 ]
 
-# (canonicalName, fileType, host + path) — ordinary non-.exe files, never "invoice"
+# one real-style Snort rule per category the MERAKI rules key on
+RULE_IDS_MESSAGES = {
+    "MALWARE-CNC": ("MALWARE-CNC Win.Trojan.Agent variant outbound connection", "1:41944:2", "18"),
+    "EXPLOIT-KIT": ("EXPLOIT-KIT Multiple exploit kit single digit exe detection", "1:28423:1", "18"),
+    "INDICATOR-SCAN": ("INDICATOR-SCAN SSH brute force login attempt", "1:19559:7", "21"),
+    "INDICATOR-COMPROMISE": ("INDICATOR-COMPROMISE Suspicious .tk dns query", "1:28042:2", "18"),
+    "SENSITIVE-DATA": ("SENSITIVE-DATA U.S. social security numbers without dashes", "138:5:1", "26"),
+    "BLACKLIST": ("BLACKLIST User-Agent known malicious user agent BOT/0.1", "1:21255:4", "18"),
+}
+
+# (fileType, url) — ordinary classroom downloads, AMP verdict Clean
 BENIGN_FILES = [
-    ("report.pdf", "pdf", "docs.example.edu/downloads/report.pdf"),
-    ("syllabus.docx", "docx", "lms.example.edu/files/syllabus.docx"),
-    ("logo.png", "png", "www.example.edu/static/logo.png"),
-    ("presentation.pptx", "pptx", "media.example.org/media/presentation.pptx"),
-    ("update.pkg", "pkg", "updates.example.com/updates/update.pkg"),
-    ("readme.txt", "txt", "files.example.org/files/readme.txt"),
+    ("PDF", "https://docs.google.com/viewer/report.pdf"),
+    ("NEW_OFFICE", "https://lms.instructure.com/files/syllabus.docx"),
+    ("NEW_OFFICE", "https://onedrive.live.com/download/presentation.pptx"),
+    ("ZIP", "https://classroom.google.com/attachments/project-files.zip"),
+    ("PDF", "https://www.khanacademy.org/downloads/worksheet.pdf"),
 ]
 
-# (message, serverName, nbarApplication) — never "unsupported cipher" or "decrypt failed"
-TLS_MESSAGES = [
-    ("session established successfully", "www.google.com", "google-services"),
-    ("certificate validated", "login.microsoftonline.com", "ms-office365"),
-    ("handshake completed", "api.cloudflare.com", "cloudflare"),
-    ("renegotiation observed", "www.youtube.com", "youtube"),
+# cert-pinned apps the MX can't decrypt - the routine source of TLS Decrypt Alerts
+BENIGN_TLS_SERVERS = [
+    ("gateway.icloud.com", "17.248.150.20", "icloud"),
+    ("zoom.us", "170.114.52.2", "zoom-meetings"),
+    ("api.apple.com", "17.253.144.10", "apple-services"),
+    ("teams.microsoft.com", "52.113.194.132", "ms-teams"),
 ]
+
+EXTERNAL_WEB_IPS = ["142.250.72.14", "13.107.42.14", "151.101.1.69", "104.16.132.229"]
+
+TLS_FAILURE_MESSAGE = "Connection to destination failed to be decrypted"
 
 def _eligible_devices(devices: list[dict]) -> list[dict]:
     return [d for d in devices if d["device_type"] in ("workstation", "server")]
 
 # injectors need a device whose primary_identity_id is guaranteed non-None so group_by:
-# identity_id correlation actually resolves — only workstations get one (Task 2), servers don't
+# identity_id correlation actually resolves — only workstations get one
 def _identity_bearing_devices(devices: list[dict]) -> list[dict]:
     return [d for d in devices if d["device_type"] == "workstation"]
 
@@ -45,31 +59,34 @@ def _identity_bearing_devices(devices: list[dict]) -> list[dict]:
 def _meraki_ts(time) -> str:
     return time.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
-def _build_ids_alert_event(rng: random.Random, time, device: dict) -> dict:
-    message, signature, classification = rng.choice(IDS_MESSAGES)
+def _ephemeral_port(rng: random.Random) -> int:
+    return rng.randint(49152, 65535)
+
+def build_ids_alert_event(rng: random.Random, time, device: dict, rule: tuple, priority: str, blocked: bool, dest_ip: str, dest_port: int = 443) -> dict:
+    message, signature, classification = rule
+    gid, sid, _ = signature.split(":")
     return {
         "ts": _meraki_ts(time),
         "eventType": "IDS Alert",
         "deviceMac": MX_DEVICE_MAC,
         "clientMac": device["mac_address"],
-        "srcIp": device["ip"],
-        "destIp": f"203.0.113.{rng.randint(1, 254)}",
-        "protocol": rng.choice(["tcp", "udp", "icmp"]),
+        "srcIp": f"{device['ip']}:{_ephemeral_port(rng)}",
+        "destIp": f"{dest_ip}:{dest_port}",
+        "protocol": "tcp/ip",
+        "priority": priority,
         "classification": classification,
-        "priority": rng.choice(["2", "3"]),
+        "blocked": blocked,
         "message": message,
         "signature": signature,
-        "sigSource": "IDS-Alert",
-        "ruleId": f"meraki:intrusion/snort/GID/1/SID/{rng.randint(1000, 59999)}",
-        "blocked": rng.choice([True, False]),
+        "sigSource": "",
+        "ruleId": f"meraki:intrusion/snort/GID/{gid}/SID/{sid}",
     }
 
-def _build_file_scanned_event(rng: random.Random, time, device: dict) -> dict:
-    canonical_name, file_type, location = rng.choice(BENIGN_FILES)
-    file_hash = hashlib.sha256(f"{canonical_name}-{time.isoformat()}".encode()).hexdigest()
-    dest_ip = f"198.51.100.{rng.randint(1, 254)}"
-    destination_port = rng.choice([80, 443])
-    protocol = "https" if destination_port == 443 else "http"
+def _build_benign_ids_alert_event(rng: random.Random, time, device: dict) -> dict:
+    return build_ids_alert_event(rng, time, device, rng.choice(BENIGN_IDS_SIGNATURES), rng.choice(["2", "3"]), rng.choice([True, False]), rng.choice(EXTERNAL_WEB_IPS), rng.choice([80, 443]))
+
+def build_file_scanned_event(rng: random.Random, time, device: dict, file_type: str, uri: str, disposition: str, action: str, canonical_name: str, dest_ip: str) -> dict:
+    destination_port = 443 if uri.startswith("https") else 80
     return {
         "ts": _meraki_ts(time),
         "eventType": "File Scanned",
@@ -78,37 +95,44 @@ def _build_file_scanned_event(rng: random.Random, time, device: dict) -> dict:
         "clientIp": device["ip"],
         "srcIp": device["ip"],
         "destIp": dest_ip,
-        "protocol": protocol,
-        "uri": f"{protocol}://{location}",
+        "protocol": "https" if destination_port == 443 else "http",
+        "uri": uri,
         "canonicalName": canonical_name,
         "destinationPort": destination_port,
-        "fileHash": file_hash,
+        "fileHash": hashlib.sha256(f"{uri}-{time.isoformat()}".encode()).hexdigest(),
         "fileType": file_type,
-        "disposition": "clean",
-        "action": "allowed",
-        "fileSizeBytes": rng.randint(1000, 5000000),
+        "fileSizeBytes": rng.randint(20000, 5000000),
+        "disposition": disposition,
+        "action": action,
     }
 
-def _build_tls_decrypt_alert_event(rng: random.Random, time, device: dict) -> dict:
-    message, server_name, nbar_application = rng.choice(TLS_MESSAGES)
+def _build_benign_file_scanned_event(rng: random.Random, time, device: dict) -> dict:
+    file_type, uri = rng.choice(BENIGN_FILES)
+    return build_file_scanned_event(rng, time, device, file_type, uri, "Clean", "Allowed", "", rng.choice(EXTERNAL_WEB_IPS))
+
+def build_tls_decrypt_alert_event(rng: random.Random, time, device: dict, server_name: str, dest_ip: str, nbar_application: str, dest_port: int = 443) -> dict:
+    source_port = _ephemeral_port(rng)
     return {
         "ts": _meraki_ts(time),
         "eventType": "TLS Decrypt Alert",
+        "deviceMac": MX_DEVICE_MAC,
         "clientName": device["hostname"],
         "clientIp": device["ip"],
-        "srcIp": device["ip"],
-        "destIp": f"203.0.113.{rng.randint(1, 254)}",
+        "srcIp": f"{device['ip']}:{source_port}",
+        "destIp": f"{dest_ip}:{dest_port}",
         "protocol": "tcp",
-        "message": message,
+        "sourcePort": source_port,
+        "destinationPort": dest_port,
+        "message": TLS_FAILURE_MESSAGE,
+        "errorCode": 0,
         "serverName": server_name,
+        "direction": 2,
         "nbarApplication": nbar_application,
-        "sourcePort": rng.randint(1024, 65535),
-        "destinationPort": 443,
-        "errorCode": "0",
-        # every generated TLS session is client-initiated (srcIp = client, destinationPort 443), the
-        # shape the spec's vendor example pairs with direction 1 - don't invent the other value
-        "direction": 1,
     }
+
+def _build_benign_tls_decrypt_alert_event(rng: random.Random, time, device: dict) -> dict:
+    server_name, dest_ip, nbar_application = rng.choice(BENIGN_TLS_SERVERS)
+    return build_tls_decrypt_alert_event(rng, time, device, server_name, dest_ip, nbar_application)
 
 def generate_benign_meraki_events(seed: int, identities: list[dict], devices: list[dict], count: int, start_time) -> list[dict]:
     rng = random.Random(seed)
@@ -123,11 +147,11 @@ def generate_benign_meraki_events(seed: int, identities: list[dict], devices: li
         device = rng.choice(eligible_devices)
         roll = rng.random()
         if roll < 0.45:
-            event = _build_ids_alert_event(rng, current_time, device)
+            event = _build_benign_ids_alert_event(rng, current_time, device)
         elif roll < 0.85:
-            event = _build_file_scanned_event(rng, current_time, device)
+            event = _build_benign_file_scanned_event(rng, current_time, device)
         else:
-            event = _build_tls_decrypt_alert_event(rng, current_time, device)
+            event = _build_benign_tls_decrypt_alert_event(rng, current_time, device)
 
         events.append(event)
 
@@ -141,7 +165,7 @@ def inject_ids_alert_burst_scenario(events: list[dict], seed: int, identities: l
 
     burst = []
     for _ in range(6):
-        event = _build_ids_alert_event(rng, current_time, device)
+        event = _build_benign_ids_alert_event(rng, current_time, device)
         event["_injected_burst"] = True
         burst.append(event)
         current_time += timedelta(seconds=rng.randint(5, 15))
@@ -153,19 +177,11 @@ def inject_malicious_file_then_alert_scenario(events: list[dict], seed: int, ide
     device = rng.choice(_identity_bearing_devices(devices))
 
     current_time = datetime.fromisoformat(events[at_index]["ts"]) + timedelta(seconds=5)
+    file_event = build_file_scanned_event(rng, current_time, device, "MS_EXE", "http://cdn-dl.example.net/payload/invoice_8812.exe",
+                                          "Malicious", "Blocked", "W32.Agent.Trojan::1201", "198.51.100.23")
 
-    file_event = _build_file_scanned_event(rng, current_time, device)
-    file_event["disposition"] = "malicious"
-    file_event["canonicalName"] = "loader.bin"
-    file_event["uri"] = f"{file_event['protocol']}://cdn-dl.example.net/payload/loader.bin"
-    file_event["fileType"] = "bin"
-    file_event["action"] = "blocked"
-
+    # the blocked dropper had a sibling that got through: its C2 beacon follows, unblocked
     current_time += timedelta(seconds=rng.randint(2, 10))
-    alert_event = _build_ids_alert_event(rng, current_time, device)
-    alert_event["blocked"] = False
-    alert_event["priority"] = "2"
-    alert_event["clientMac"] = device["mac_address"]
+    alert_event = build_ids_alert_event(rng, current_time, device, RULE_IDS_MESSAGES["MALWARE-CNC"], "1", False, "198.51.100.23")
 
-    injected = [file_event, alert_event]
-    return events[:at_index + 1] + injected + events[at_index + 1:]
+    return events[:at_index + 1] + [file_event, alert_event] + events[at_index + 1:]
