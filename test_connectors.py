@@ -369,3 +369,57 @@ def test_meraki_connector_has_no_next_cursor_without_link_header():
         batch = MerakiConnector().fetch(None)
     assert batch == {"events": [], "next_cursor": None}
     assert get.call_args.kwargs["params"] == {"perPage": 100}
+
+SYSLOG_FW_LINE = "<134>1 1767268804.223456789 mx-edge firewall src=10.10.20.15 dst=198.51.100.77 mac=11:22:33:44:55:66 protocol=tcp sport=51544 dport=443 pattern: allow all"
+SYSLOG_URL_LINE = "<134>1 1767268805.323456789 mx-edge urls src=10.10.20.15:52345 dst=142.250.72.14:443 mac=11:22:33:44:55:66 request: GET https://classroom.google.com/"
+
+def test_ingest_meraki_syslog_lines_resolves_host_and_keeps_raw_line(clean_db):
+    from connectors import ingest_meraki_syslog_lines
+    upsert_device("device-001", "ws-001", "workstation", mac_address="11:22:33:44:55:66")
+    result = ingest_meraki_syslog_lines([SYSLOG_FW_LINE, SYSLOG_URL_LINE])
+    assert result["persisted"] == 2
+    with Session(engine) as session:
+        normalized = session.exec(select(NormalizedEvent).order_by(NormalizedEvent.event_time)).all()
+        raw = session.exec(select(SecurityEvent).order_by(SecurityEvent.occurred_at)).all()
+    assert [n.hostname for n in normalized] == ["ws-001", "ws-001"]
+    assert [n.category for n in normalized] == ["network_connection", "web_request"]
+    assert normalized[0].dst_ip == "198.51.100.77" and normalized[0].source == "meraki"
+    assert [r.payload for r in raw] == [{"syslog": SYSLOG_FW_LINE}, {"syslog": SYSLOG_URL_LINE}]
+    assert [r.event_type for r in raw] == ["firewall", "url"]
+
+def test_ingest_meraki_syslog_lines_falls_back_to_dhcp_lease(clean_db):
+    from connectors import ingest_meraki_syslog_lines
+    upsert_device("device-002", "ws-002", "workstation", mac_address="aa:aa:aa:aa:aa:aa")
+    upsert_dhcp_lease("aa:aa:aa:aa:aa:aa", "10.10.20.15", datetime(2026, 1, 1, tzinfo=timezone.utc), datetime(2026, 2, 1, tzinfo=timezone.utc))
+    ingest_meraki_syslog_lines([SYSLOG_FW_LINE])
+    with Session(engine) as session:
+        assert session.exec(select(NormalizedEvent)).first().hostname == "ws-002"
+
+def test_ingest_meraki_syslog_lines_skips_malformed_and_is_idempotent(clean_db):
+    from connectors import ingest_meraki_syslog_lines
+    result = ingest_meraki_syslog_lines(["garbage", SYSLOG_FW_LINE])
+    assert (result["fetched"], result["persisted"], result["skipped"]) == (2, 1, 1)
+    assert ingest_meraki_syslog_lines([SYSLOG_FW_LINE])["persisted"] == 0
+
+def test_ingest_meraki_syslog_lines_flags_threat_feed_destination(clean_db):
+    from connectors import ingest_meraki_syslog_lines
+    from database import upsert_indicator
+    upsert_indicator("ipv4", "198.51.100.77", datetime(2026, 1, 1, tzinfo=timezone.utc))
+    ingest_meraki_syslog_lines([SYSLOG_FW_LINE, SYSLOG_URL_LINE])
+    with Session(engine) as session:
+        flags = {n.dst_ip: n.attributes["ti_match"] for n in session.exec(select(NormalizedEvent)).all()}
+    assert flags == {"198.51.100.77": True, "142.250.72.14": False}
+
+def test_is_known_malicious_ip_is_false_with_no_indicators(clean_db):
+    from database import is_known_malicious_ip
+    assert is_known_malicious_ip("198.51.100.77") is False
+
+def test_meraki_syslog_connector_fetches_lines():
+    from connectors import MerakiSyslogConnector
+    response = MagicMock()
+    response.raise_for_status.return_value = None
+    response.json.return_value = {"lines": [SYSLOG_FW_LINE], "next_cursor": "1"}
+    with patch("connectors.requests.get", return_value=response) as get:
+        batch = MerakiSyslogConnector().fetch("0")
+    assert batch == {"events": [SYSLOG_FW_LINE], "next_cursor": "1"}
+    assert get.call_args.args[0].endswith("/sim/meraki/syslog") and get.call_args.kwargs["params"] == {"cursor": "0"}

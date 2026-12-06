@@ -182,3 +182,26 @@ def test_poll_ad_connector_does_not_duplicate_once_the_feed_is_exhausted(clean_d
     with Session(engine) as session:
         raw_count = session.exec(select(func.count()).select_from(SecurityEvent)).one()
     assert raw_count == 4
+
+SYSLOG_LINES = [f"<134>1 {1767268800 + i}.000000000 mx-edge firewall src=10.10.20.{10 + i} dst=142.250.72.14 mac=AA:BB:CC:11:22:{i:02X} protocol=tcp sport={51000 + i} dport=443 pattern: allow all" for i in range(3)]
+
+def _mock_syslog_get(url, params=None, timeout=10):
+    response = MagicMock()
+    response.raise_for_status.return_value = None
+    cursor = int(params["cursor"]) if params and params.get("cursor") else 0
+    batch = SYSLOG_LINES[cursor:cursor + 2]
+    next_offset = cursor + len(batch)
+    response.json.return_value = {"lines": batch, "next_cursor": str(next_offset) if next_offset < len(SYSLOG_LINES) else None}
+    return response
+
+def test_poll_meraki_syslog_ingests_and_advances_its_own_cursor(clean_db):
+    from tasks import poll_meraki_syslog
+    with patch("connectors.requests.get", side_effect=_mock_syslog_get):
+        poll_meraki_syslog()
+    assert get_or_create_connector_state("meraki_syslog").cursor == "2"
+    with Session(engine) as session:
+        assert session.exec(select(func.count()).select_from(SecurityEvent)).one() == 2
+
+def test_meraki_syslog_poll_is_scheduled():
+    from celery_app import celery_app
+    assert any(entry["task"] == "tasks.poll_meraki_syslog" for entry in celery_app.conf.beat_schedule.values())

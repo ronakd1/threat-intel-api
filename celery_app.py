@@ -40,4 +40,8 @@ celery_app.conf.beat_schedule = {
         "task": "tasks.poll_meraki_connector",
         "schedule": MERAKI_CONNECTOR_REFRESH_MINUTES * 60,
     },
+    "poll-meraki-syslog": {
+        "task": "tasks.poll_meraki_syslog",
+        "schedule": MERAKI_CONNECTOR_REFRESH_MINUTES * 60,
+    },
 }

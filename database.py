@@ -467,6 +467,11 @@ def get_identity_by_username(username: str):
         statement = select(Identity).where(Identity.username == username)
         return session.exec(statement).first()
 
+def is_known_malicious_ip(ip: str) -> bool:
+    with Session(engine) as session:
+        statement = select(Indicator.id).where(Indicator.type.in_(("ipv4", "ipv6")), Indicator.canonical_value == ip)
+        return session.exec(statement).first() is not None
+
 def get_identity_by_external_id(external_id: str):
     with Session(engine) as session:
         statement = select(Identity).where(Identity.external_id == external_id)
