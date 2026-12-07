@@ -2,7 +2,7 @@ from sqlmodel import Session, select
 from sqlalchemy import func
 from database import engine
 from models import Rule, RuleDeployment
-from rules_seed import AD_IDENTITY_RULES, DEFENDER_PROCESS_RULES, MERAKI_NETWORK_RULES, CROSS_SOURCE_RULES, seed_rules
+from rules_seed import AD_IDENTITY_RULES, DEFENDER_PROCESS_RULES, MERAKI_NETWORK_RULES, MERAKI_SYSLOG_RULES, CROSS_SOURCE_RULES, seed_rules
 
 VALID_KINDS = {"match", "count_threshold", "sequence", "duration"}
 
@@ -32,23 +32,23 @@ def test_seed_rules_persists_mitre_tactics_and_risk_scenario(clean_db):
 
 def test_seed_rules_persists_all_and_is_idempotent(clean_db):
     count = seed_rules()
-    assert count == len(AD_IDENTITY_RULES) + len(DEFENDER_PROCESS_RULES) + len(MERAKI_NETWORK_RULES) + len(CROSS_SOURCE_RULES)
+    assert count == len(AD_IDENTITY_RULES) + len(DEFENDER_PROCESS_RULES) + len(MERAKI_NETWORK_RULES) + len(MERAKI_SYSLOG_RULES) + len(CROSS_SOURCE_RULES)
 
     with Session(engine) as session:
         persisted = session.exec(select(func.count()).select_from(Rule)).one()
-    assert persisted == len(AD_IDENTITY_RULES) + len(DEFENDER_PROCESS_RULES) + len(MERAKI_NETWORK_RULES) + len(CROSS_SOURCE_RULES)
+    assert persisted == len(AD_IDENTITY_RULES) + len(DEFENDER_PROCESS_RULES) + len(MERAKI_NETWORK_RULES) + len(MERAKI_SYSLOG_RULES) + len(CROSS_SOURCE_RULES)
 
     seed_rules()
     with Session(engine) as session:
         persisted_again = session.exec(select(func.count()).select_from(Rule)).one()
-    assert persisted_again == len(AD_IDENTITY_RULES) + len(DEFENDER_PROCESS_RULES) + len(MERAKI_NETWORK_RULES) + len(CROSS_SOURCE_RULES)
+    assert persisted_again == len(AD_IDENTITY_RULES) + len(DEFENDER_PROCESS_RULES) + len(MERAKI_NETWORK_RULES) + len(MERAKI_SYSLOG_RULES) + len(CROSS_SOURCE_RULES)
 
 def test_seed_rules_backfills_one_deployment_per_rule(clean_db):
     seed_rules()
 
     ad_ids = {rule["rule_id"] for rule in AD_IDENTITY_RULES}
     defender_ids = {rule["rule_id"] for rule in DEFENDER_PROCESS_RULES}
-    meraki_ids = {rule["rule_id"] for rule in MERAKI_NETWORK_RULES}
+    meraki_ids = {rule["rule_id"] for rule in MERAKI_NETWORK_RULES + MERAKI_SYSLOG_RULES}
     cross_source_ids = {rule["rule_id"] for rule in CROSS_SOURCE_RULES}
 
     with Session(engine) as session:
@@ -73,14 +73,34 @@ def test_seed_rules_backfills_one_deployment_per_rule(clean_db):
     seed_rules()
     with Session(engine) as session:
         count = session.exec(select(func.count()).select_from(RuleDeployment)).one()
-    assert count == len(AD_IDENTITY_RULES) + len(DEFENDER_PROCESS_RULES) + len(MERAKI_NETWORK_RULES) + len(CROSS_SOURCE_RULES)
+    assert count == len(AD_IDENTITY_RULES) + len(DEFENDER_PROCESS_RULES) + len(MERAKI_NETWORK_RULES) + len(MERAKI_SYSLOG_RULES) + len(CROSS_SOURCE_RULES)
 
 def test_cross_source_rule_batch_has_valid_shape():
-    assert len(CROSS_SOURCE_RULES) == 1
-    rule = CROSS_SOURCE_RULES[0]
-    assert rule["rule_id"] == "XSRC-001"
-    assert rule["condition"]["kind"] == "sequence"
-    assert rule["condition"]["after_rule_id"] == "AUTH-001"
+    by_id = {rule["rule_id"]: rule for rule in CROSS_SOURCE_RULES}
+    assert set(by_id) == {"XSRC-001", "XSRC-002", "XSRC-003"}
+    assert all(rule["condition"]["kind"] == "sequence" for rule in CROSS_SOURCE_RULES)
+    assert [by_id[r]["condition"]["after_rule_id"] for r in ("XSRC-001", "XSRC-002", "XSRC-003")] == ["AUTH-001", "DEFEND-005", "MERAKI-009"]
+    assert by_id["XSRC-002"]["condition"]["group_by"] == by_id["XSRC-003"]["condition"]["group_by"] == "hostname"
+    assert by_id["XSRC-003"]["logsource"]["category"] == "process_execution"
+
+def test_seed_rules_total_is_62(clean_db):
+    assert seed_rules() == 62
+
+def test_meraki_syslog_rule_batch_has_valid_shape():
+    rule_ids = [rule["rule_id"] for rule in MERAKI_SYSLOG_RULES]
+    assert rule_ids == [f"MERAKI-0{n}" for n in range(16, 26)]
+    for rule in MERAKI_SYSLOG_RULES:
+        assert rule["condition"]["kind"] in VALID_KINDS
+        assert rule["logsource"]["category"] in ("network_connection", "web_request")
+        assert rule["mitre_tactics"] and rule["risk_scenario"]
+        if rule["condition"]["kind"] != "match":
+            assert rule["condition"]["group_by"] == "hostname"
+
+def test_seed_rules_deploys_meraki_syslog_rules_with_meraki_technology(clean_db):
+    seed_rules()
+    with Session(engine) as session:
+        deployment = session.exec(select(RuleDeployment).where(RuleDeployment.rule_id == "MERAKI-022")).first()
+    assert (deployment.source, deployment.technology) == ("meraki", "cisco_meraki_mx")
 
 def test_seed_rules_deploys_cross_source_rule(clean_db):
     seed_rules()

@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 from itertools import count
 from sqlmodel import Session, select
 from sqlalchemy import func
-from database import engine, upsert_identity
+from database import engine, upsert_identity, upsert_device
 from models import SecurityEvent, NormalizedEvent, Rule, Finding, Incident, IncidentFinding
 from rule_engine import evaluate_rules_for_event
 
@@ -827,3 +827,84 @@ def test_meraki_match_rules_fire_on_real_format_events(clean_db):
         for event in ingest_meraki_events([raw_event])["normalized_events"]:
             findings += evaluate_rules_for_event(event)
         assert {f.rule_id for f in findings} == expected, raw_event.get("message") or raw_event.get("uri") or raw_event.get("serverName")
+
+SYSLOG_BASE = datetime(2026, 3, 2, 9, 0, tzinfo=timezone.utc)
+
+def _fw_line(time, src, mac, dst, dport, allowed=True, protocol="tcp"):
+    pattern = "allow all" if allowed else "deny all"
+    return f"<134>1 {int(time.timestamp())}.{time.microsecond:06d}000 mx-edge firewall src={src} dst={dst} mac={mac} protocol={protocol} sport=51000 dport={dport} pattern: {pattern}"
+
+def _url_line(time, src, mac, url, dst="198.51.100.40"):
+    return f"<134>1 {int(time.timestamp())}.{time.microsecond:06d}000 mx-edge urls src={src}:51000 dst={dst}:443 mac={mac} request: GET {url}"
+
+def _syslog_findings(lines):
+    from connectors import ingest_meraki_syslog_lines
+    findings = []
+    for line in lines:
+        for event in ingest_meraki_syslog_lines([line])["normalized_events"]:
+            findings += evaluate_rules_for_event(event)
+    return findings
+
+def test_meraki_syslog_match_rules_fire_on_crafted_lines(clean_db):
+    from rules_seed import seed_rules
+    from database import upsert_indicator
+    seed_rules()
+    upsert_indicator("ipv4", "198.51.100.66", SYSLOG_BASE)
+    t = SYSLOG_BASE
+    cases = [
+        ({"MERAKI-018"}, _fw_line(t, "10.10.20.11", "DE:AD:00:00:01:01", "198.51.100.5", 4444)),
+        ({"MERAKI-018"}, _fw_line(t, "10.10.20.11", "DE:AD:00:00:01:01", "198.51.100.5", 23)),
+        ({"MERAKI-019"}, _fw_line(t, "10.10.20.12", "DE:AD:00:00:01:02", "198.51.100.5", 3389)),
+        ({"MERAKI-020"}, _fw_line(t, "10.10.20.13", "DE:AD:00:00:01:03", "198.51.100.5", 445)),
+        ({"MERAKI-021"}, _fw_line(t, "10.10.30.14", "DE:AD:00:00:01:04", "8.8.8.8", 53, protocol="udp")),
+        ({"MERAKI-022"}, _fw_line(t, "10.10.20.15", "DE:AD:00:00:01:05", "198.51.100.66", 443)),
+        ({"MERAKI-023"}, _url_line(t, "10.10.20.16", "DE:AD:00:00:01:06", "https://pastebin.com/raw/x8Qk2LmP")),
+        ({"MERAKI-024"}, _url_line(t, "10.10.30.17", "DE:AD:00:00:01:07", "https://www.croxyproxy.com/")),
+        (set(), _fw_line(t, "10.10.20.18", "DE:AD:00:00:01:08", "10.10.10.53", 53, protocol="udp")),
+        (set(), _fw_line(t, "10.10.20.18", "DE:AD:00:00:01:08", "142.250.72.14", 443)),
+        (set(), _fw_line(t, "10.10.20.18", "DE:AD:00:00:01:08", "10.10.10.11", 445)),
+        (set(), _url_line(t, "10.10.20.18", "DE:AD:00:00:01:08", "https://classroom.google.com/")),
+    ]
+    for i, (expected, line) in enumerate(cases):
+        line = line.replace(f"{int(t.timestamp())}.", f"{int(t.timestamp()) + i}.")
+        assert {f.rule_id for f in _syslog_findings([line])} == expected, line
+
+def _host(n):
+    upsert_device(f"device-9{n:02d}", f"ws-9{n:02d}", "workstation", mac_address=f"de:ad:00:00:02:{n:02x}")
+    return f"10.10.20.{100 + n}", f"DE:AD:00:00:02:{n:02X}", f"ws-9{n:02d}"
+
+def _assert_threshold(findings, rule_id, hostname, evidence):
+    fired = [f for f in findings if f.rule_id == rule_id]
+    assert len(fired) == 1 and fired[0].hostname == hostname and len(fired[0].evidence_event_ids) == evidence
+    assert {f.rule_id for f in findings} == {rule_id}
+
+def test_meraki_016_denied_burst_threshold(clean_db):
+    from rules_seed import seed_rules
+    seed_rules()
+    src_a, mac_a, _ = _host(1)
+    src_b, mac_b, host_b = _host(2)
+    below = [_fw_line(SYSLOG_BASE + timedelta(seconds=30 * i), src_a, mac_a, f"185.107.56.{i}", 6881, allowed=False) for i in range(7)]
+    assert _syslog_findings(below) == []
+    burst = [_fw_line(SYSLOG_BASE + timedelta(hours=1, seconds=30 * i), src_b, mac_b, f"185.107.56.{i}", 6881, allowed=False) for i in range(10)]
+    _assert_threshold(_syslog_findings(burst), "MERAKI-016", host_b, 8)
+
+def test_meraki_017_lateral_scan_threshold(clean_db):
+    from rules_seed import seed_rules
+    seed_rules()
+    src_a, mac_a, _ = _host(3)
+    src_b, mac_b, host_b = _host(4)
+    ports = [445, 139, 3389, 22]
+    below = [_fw_line(SYSLOG_BASE + timedelta(seconds=10 * i), src_a, mac_a, f"10.10.10.{11 + i}", ports[i % 4]) for i in range(9)]
+    assert _syslog_findings(below) == []
+    scan = [_fw_line(SYSLOG_BASE + timedelta(hours=1, seconds=10 * i), src_b, mac_b, f"10.10.20.{11 + i}", ports[i % 4]) for i in range(12)]
+    _assert_threshold(_syslog_findings(scan), "MERAKI-017", host_b, 10)
+
+def test_meraki_025_beaconing_threshold(clean_db):
+    from rules_seed import seed_rules
+    seed_rules()
+    src_a, mac_a, _ = _host(5)
+    src_b, mac_b, host_b = _host(6)
+    below = [_url_line(SYSLOG_BASE + timedelta(seconds=90 * i), src_a, mac_a, "https://update-check.duckdns.org/gate.php") for i in range(5)]
+    assert _syslog_findings(below) == []
+    beacon = [_url_line(SYSLOG_BASE + timedelta(hours=1, seconds=90 * i), src_b, mac_b, "https://update-check.duckdns.org/gate.php") for i in range(8)]
+    _assert_threshold(_syslog_findings(beacon), "MERAKI-025", host_b, 6)

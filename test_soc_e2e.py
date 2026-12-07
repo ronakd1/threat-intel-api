@@ -1,13 +1,15 @@
 import copy
 from datetime import datetime, timedelta, timezone
 from sqlmodel import Session, select
-from database import engine, upsert_identity, upsert_device, upsert_dhcp_lease, get_identity_by_external_id
+from database import engine, upsert_identity, upsert_device, upsert_dhcp_lease, get_identity_by_external_id, upsert_indicator
 from models import Finding, Incident, IncidentFinding
 from simulator.inventory import generate_inventory
 from simulator.ad_events import generate_benign_ad_events, inject_failed_login_burst_scenario
 from simulator.defender_events import generate_benign_defender_events, inject_lolbin_then_persistence_scenario, inject_shadow_copy_then_admin_scenario
-from simulator.meraki_events import MX_DEVICE_MAC, _meraki_ts, generate_benign_meraki_events, inject_ids_alert_burst_scenario, inject_malicious_file_then_alert_scenario
-from connectors import ingest_ad_events, ingest_defender_events, ingest_meraki_events
+import random
+from simulator.meraki_events import MX_DEVICE_MAC, _meraki_ts, generate_benign_meraki_events, inject_ids_alert_burst_scenario, inject_malicious_file_then_alert_scenario, build_ids_alert_event, build_file_scanned_event, RULE_IDS_MESSAGES
+from simulator.meraki_syslog import generate_benign_meraki_syslog, inject_lateral_scan_scenario, inject_denied_burst_scenario, inject_beaconing_scenario, inject_known_bad_ip_scenario, line_time
+from connectors import ingest_ad_events, ingest_defender_events, ingest_meraki_events, ingest_meraki_syslog_lines
 from rule_engine import evaluate_rules_for_event
 from rules_seed import seed_rules
 
@@ -358,3 +360,105 @@ def test_cross_source_rule_fires_on_ad_login_burst_then_meraki_alert_same_identi
     assert auth_finding.id in linked_finding_ids
     assert xsrc_finding.id in linked_finding_ids
     assert len({link.incident_id for link in links}) == 1
+
+def _sync_inventory(identities, devices, leases):
+    for identity in identities:
+        upsert_identity(identity["external_id"], identity["username"], identity["display_name"])
+    for device in devices:
+        primary_identity_id = device.get("primary_identity_id")
+        owner = get_identity_by_external_id(primary_identity_id) if primary_identity_id else None
+        upsert_device(device["external_id"], device["hostname"], device["device_type"], mac_address=device["mac_address"], primary_identity_id=owner.id if owner else None)
+    for lease in leases:
+        upsert_dhcp_lease(lease["mac"], lease["ip"], datetime.fromisoformat(lease["leased_at"]), datetime.fromisoformat(lease["expires_at"]))
+
+def _findings_by_rule(expected_rule_ids):
+    with Session(engine) as session:
+        findings = session.exec(select(Finding)).all()
+        incidents = session.exec(select(Incident)).all()
+        links = session.exec(select(IncidentFinding)).all()
+    by_rule = {rule_id: [f for f in findings if f.rule_id == rule_id] for rule_id in expected_rule_ids}
+    for rule_id, rule_findings in by_rule.items():
+        assert len(rule_findings) == 1, rule_id
+    assert [f.rule_id for f in findings if f.rule_id not in expected_rule_ids] == []
+    return {rule_id: rule_findings[0] for rule_id, rule_findings in by_rule.items()}, incidents, links
+
+def test_meraki_syslog_replay(clean_db):
+    identities, devices, leases = generate_inventory(SEED)
+    _sync_inventory(identities, devices, leases)
+    upsert_indicator("ipv4", "198.51.100.77", START_TIME)
+
+    lines = generate_benign_meraki_syslog(SEED, identities, devices, count=2000, start_time=START_TIME)
+    lines = inject_lateral_scan_scenario(lines, SEED, identities, devices, at_index=400)
+    lines = inject_denied_burst_scenario(lines, SEED, identities, devices, at_index=800)
+    lines = inject_beaconing_scenario(lines, SEED, identities, devices, at_index=1200)
+    lines = inject_known_bad_ip_scenario(lines, SEED, identities, devices, at_index=1600, bad_ip="198.51.100.77")
+    lines.sort(key=line_time)
+
+    seed_rules()
+    for line in lines:
+        for normalized_event in ingest_meraki_syslog_lines([line])["normalized_events"]:
+            evaluate_rules_for_event(normalized_event)
+
+    # 2000 benign lines of DNS/web/NTP/filtered-site traffic stay clean; each injector trips exactly its rule
+    found, incidents, _ = _findings_by_rule({"MERAKI-016", "MERAKI-017", "MERAKI-022", "MERAKI-025"})
+    assert len({f.hostname for f in found.values()}) == 4
+    assert all(f.hostname for f in found.values())
+    assert incidents == []
+
+def _defender_process_event(device: dict, identity: dict, time, file_name: str, folder_path: str, command_line: str, report_id: int) -> dict:
+    return {
+        "Timestamp": time.isoformat(), "DeviceId": f"device-sha-{device['external_id']}", "DeviceName": f"{device['hostname']}.corp.local",
+        "ActionType": "ProcessCreated", "FileName": file_name, "FolderPath": folder_path, "SHA256": "c" * 64, "ProcessId": 7000 + report_id % 1000,
+        "ProcessCommandLine": command_line, "AccountDomain": "CORP", "AccountName": identity["username"],
+        "InitiatingProcessFileName": "explorer.exe", "InitiatingProcessFolderPath": "C:\\Windows\\explorer.exe",
+        "InitiatingProcessCommandLine": "explorer.exe", "InitiatingProcessId": 4100, "InitiatingProcessAccountName": identity["username"],
+        "ReportId": report_id,
+    }
+
+def test_cross_source_defender_meraki_replay(clean_db):
+    identities, devices, leases = generate_inventory(SEED)
+    _sync_inventory(identities, devices, leases)
+    owner = {i["external_id"]: i for i in identities}
+    workstations = [d for d in devices if d["device_type"] == "workstation"]
+    c2_host, dropper_host = workstations[10], workstations[11]
+
+    defender_events = generate_benign_defender_events(SEED, identities, devices, count=1000, start_time=START_TIME)
+    meraki_events = generate_benign_meraki_events(SEED, identities, devices, count=1000, start_time=START_TIME)
+    anchor = datetime.fromisoformat(meraki_events[len(meraki_events) // 2]["ts"]) + timedelta(seconds=5)
+    rng = random.Random(SEED)
+
+    # chain 1: encoded PowerShell (Defender) then a blocked C2 beacon from the same host (MX IDS)
+    defender_events.append(_defender_process_event(c2_host, owner[c2_host["primary_identity_id"]], anchor, "powershell.exe",
+        "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "powershell.exe -nop -w hidden -enc SQBFAFgAIAAoAE4AZQB3AC0ATwBiAGoAZQBjAHQA", 990001))
+    meraki_events.append(build_ids_alert_event(rng, anchor + timedelta(minutes=2), c2_host, RULE_IDS_MESSAGES["MALWARE-CNC"], "1", True, "198.51.100.23"))
+
+    # chain 2: AMP flags a malicious download (MX) then a binary runs from Temp on that host (Defender)
+    meraki_events.append(build_file_scanned_event(rng, anchor + timedelta(minutes=5), dropper_host, "MS_EXE", "http://cdn-dl.example.net/payload/update.exe",
+        "Malicious", "Blocked", "W32.Agent.Trojan::1201", "198.51.100.23"))
+    defender_events.append(_defender_process_event(dropper_host, owner[dropper_host["primary_identity_id"]], anchor + timedelta(minutes=8), "update.exe",
+        f"C:\\Users\\{dropper_host['primary_identity_id']}\\AppData\\Local\\Temp\\update.exe", "update.exe /silent", 990002))
+
+    replay = [("defender", e, datetime.fromisoformat(e["Timestamp"])) for e in defender_events]
+    replay += [("meraki", e, datetime.fromisoformat(e["ts"])) for e in meraki_events]
+    replay.sort(key=lambda r: r[2])
+
+    seed_rules()
+    for source, raw_event, _ in replay:
+        ingest = ingest_defender_events if source == "defender" else ingest_meraki_events
+        for normalized_event in ingest([raw_event])["normalized_events"]:
+            evaluate_rules_for_event(normalized_event)
+
+    # each chain's events also trip their own standalone rules: the beacon is a MALWARE-CNC IDS hit
+    # (MERAKI-001), the dropper is a Malicious MS_EXE (MERAKI-009/011), the Temp binary DEFEND-008
+    found, incidents, links = _findings_by_rule({"DEFEND-005", "MERAKI-001", "XSRC-002", "MERAKI-009", "MERAKI-011", "DEFEND-008", "XSRC-003"})
+    assert {found[r].hostname for r in ("DEFEND-005", "MERAKI-001", "XSRC-002")} == {c2_host["hostname"]}
+    assert {found[r].hostname for r in ("MERAKI-009", "DEFEND-008", "XSRC-003")} == {dropper_host["hostname"]}
+
+    assert len(incidents) == 2
+    incident_findings = {}
+    for link in links:
+        incident_findings.setdefault(link.incident_id, set()).add(link.finding_id)
+    assert sorted(incident_findings.values(), key=min) == sorted([
+        {found["DEFEND-005"].id, found["XSRC-002"].id},
+        {found["MERAKI-009"].id, found["XSRC-003"].id},
+    ], key=min)
