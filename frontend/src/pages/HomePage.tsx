@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query"
 import { Link } from "react-router-dom"
 import { getStats } from "../api/stats"
 import { listIncidents } from "../api/incidents"
+import { listRules } from "../api/rules"
 import { CoverageMap } from "../components/CoverageMap"
 import { severityBadge, severityFromRiskScore } from "../lib/severity"
 
@@ -11,7 +12,7 @@ const MAX_HOUR = Math.max(...INGESTION_HOURS)
 const CONNECTORS = [
   { name: "Active Directory", status: "Receiving · last output 8s ago", enabled: true },
   { name: "Windows Defender", status: "Receiving · last output 8s ago", enabled: true },
-  { name: "Cisco Meraki", status: "Planned · not connected", enabled: false },
+  { name: "Cisco Meraki", status: "Receiving · last output 8s ago", enabled: true },
 ]
 
 function MetricCard({ label, value, sub, subClass }: { label: string; value: string; sub: string; subClass: string }) {
@@ -32,6 +33,7 @@ function MetricCard({ label, value, sub, subClass }: { label: string; value: str
 export function HomePage() {
   const { data: stats } = useQuery({ queryKey: ["stats"], queryFn: getStats })
   const { data: incidents } = useQuery({ queryKey: ["incidents"], queryFn: () => listIncidents() })
+  const { data: rules } = useQuery({ queryKey: ["rules"], queryFn: () => listRules() })
 
   const active = (incidents ?? []).filter((i) => i.status !== "resolved")
   const highPriority = active.filter((i) => severityFromRiskScore(i.risk_score) === "high").length
@@ -117,7 +119,7 @@ export function HomePage() {
           </div>
           <div className="flex items-center justify-between text-[10px]">
             <span className="text-[#6b7c77]">Last received 8 seconds ago</span>
-            <span className="text-[#147d60] font-medium">20 rules enabled</span>
+            {rules && <span className="text-[#147d60] font-medium">{rules.filter((r) => r.enabled).length} rules enabled</span>}
           </div>
         </div>
       </div>

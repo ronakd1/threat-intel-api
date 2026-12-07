@@ -4,7 +4,7 @@ from pydantic import BaseModel, Field
 import requests
 import secrets
 from datetime import datetime, timezone
-from database import get_user_by_username, engine, get_user_by_id, get_or_create_source, upsert_indicator, insert_observation, list_indicators, list_indicator_findings, get_indicator_by_id, get_observations_for_indicator, get_observations_with_source_reliability, update_indicator_risk_score, insert_security_event, find_indicator, insert_match, create_alert, get_event_by_id, list_alerts, get_alert_by_id, update_alert_status, update_alert_assignee, get_or_create_relationship, get_relationships_for_indicator, insert_audit_log, list_audit_logs, list_sources, update_source_last_success, get_match_by_id, list_users, count_indicators, count_open_alerts, list_rules, get_rule_with_deployments, create_rule, update_rule, toggle_rule_deployment, list_distinct_mitre_tactics, list_distinct_risk_scenarios
+from database import get_user_by_username, engine, get_user_by_id, get_or_create_source, upsert_indicator, insert_observation, list_indicators, list_indicator_findings, get_indicator_by_id, get_observations_for_indicator, get_observations_with_source_reliability, update_indicator_risk_score, insert_security_event, find_indicator, insert_match, create_alert, get_normalized_event_detail, list_alerts, get_alert_by_id, update_alert_status, update_alert_assignee, get_or_create_relationship, get_relationships_for_indicator, insert_audit_log, list_audit_logs, list_sources, update_source_last_success, get_match_by_id, list_users, count_indicators, count_open_alerts, list_rules, get_rule_with_deployments, create_rule, update_rule, toggle_rule_deployment, list_distinct_mitre_tactics, list_distinct_risk_scenarios
 from database import get_or_create_rule_deployment, list_incidents, get_incident_detail, update_incident_status, update_incident_assignee, list_unlinked_findings, list_normalized_events
 from normalization import normalize_ip, normalize_domain, normalize_url, normalize_hash, normalize_cidr
 from scoring import score_observations, severity_for_score
@@ -94,7 +94,7 @@ class EventIn(BaseModel):
     destination_port: int | None = None
     process_name: str | None = None
 
-class EventOut(BaseModel):
+class SecurityEventOut(BaseModel):
     id: int
     source: str
     external_event_id: str
@@ -244,6 +244,15 @@ class EventOut(BaseModel):
     severity: str
     finding_id: int | None
     event_time: datetime
+
+class RawEventOut(BaseModel):
+    source: str
+    event_type: str
+    payload: dict
+
+class EventDetailOut(EventOut):
+    attributes: dict
+    raw: RawEventOut
 
 bearer_scheme = HTTPBearer()
 def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme)):
@@ -1096,9 +1105,9 @@ def submit_event(event: EventIn, authorized: bool = Depends(verify_api_key)):
     )
     return {"id": persisted.id, "status": "accepted"}
 
-@app.get("/events/{event_id}", response_model=EventOut)
+@app.get("/events/{event_id}", response_model=EventDetailOut)
 def get_event(event_id: int, current_user = Depends(require_role("analyst"))):
-    event = get_event_by_id(event_id)
+    event = get_normalized_event_detail(event_id)
     if not event:
         raise HTTPException(status_code=404, detail="event not found")
     return event

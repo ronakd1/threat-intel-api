@@ -5,6 +5,7 @@ import { QueryClientProvider, QueryClient } from "@tanstack/react-query";
 import { HomePage } from "./HomePage";
 import * as statsApi from "../api/stats";
 import * as incidentsApi from "../api/incidents";
+import * as rulesApi from "../api/rules";
 
 function renderPage() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -57,5 +58,18 @@ describe("HomePage", () => {
     expect(screen.getByText("Windows Defender")).toBeInTheDocument();
     expect(screen.getByText("Cisco Meraki")).toBeInTheDocument();
     expect(screen.getByLabelText("Windows Defender enabled")).toBeInTheDocument();
+    expect(screen.getByLabelText("Cisco Meraki enabled")).toBeInTheDocument();
+  });
+
+  it("counts enabled rules from the rules API instead of a fixed number", async () => {
+    vi.spyOn(statsApi, "getStats").mockResolvedValue({ indicators_count: 0, sources_count: 0, open_alerts_count: null });
+    vi.spyOn(incidentsApi, "listIncidents").mockResolvedValue([]);
+    const rule = { rule_id: "R", title: "t", severity: "low", enabled: true } as unknown as rulesApi.RuleOut;
+    vi.spyOn(rulesApi, "listRules").mockResolvedValue([rule, rule, { ...rule, enabled: false }]);
+
+    renderPage();
+
+    expect(await screen.findByText("2 rules enabled")).toBeInTheDocument();
+    expect(screen.queryByText("20 rules enabled")).not.toBeInTheDocument();
   });
 });

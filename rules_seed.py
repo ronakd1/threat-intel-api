@@ -391,6 +391,338 @@ DEFENDER_PROCESS_RULES: list[dict] = [
     },
 ]
 
+MERAKI_NETWORK_RULES: list[dict] = [
+    {
+        "rule_id": "MERAKI-001",
+        "title": "IDS alert matched a malware command-and-control signature",
+        "logsource": {"category": "network_security"},
+        "selections": {"sel_trojan": {"action": "ids_alert", "message": {"contains": "MALWARE-CNC"}}},
+        "condition": {"kind": "match", "selection": "sel_trojan"},
+        "severity": "high",
+
+        "mitre_tactics": ["Command and Control"],
+        "risk_scenario": "Trojan command-and-control traffic detected by the IDS",
+    },
+    {
+        "rule_id": "MERAKI-002",
+        "title": "IDS alert signature matched an exploit kit",
+        "logsource": {"category": "network_security"},
+        "selections": {"sel_exploit_kit": {"action": "ids_alert", "message": {"contains": "EXPLOIT-KIT"}}},
+        "condition": {"kind": "match", "selection": "sel_exploit_kit"},
+        "severity": "high",
+
+        "mitre_tactics": ["Initial Access", "Execution"],
+        "risk_scenario": "Exploit-kit delivery detected by the IDS",
+    },
+    {
+        "rule_id": "MERAKI-003",
+        "title": "IDS alert signature matched a network scan",
+        "logsource": {"category": "network_security"},
+        "selections": {"sel_scan": {"action": "ids_alert", "message": {"contains": "INDICATOR-SCAN"}}},
+        "condition": {"kind": "match", "selection": "sel_scan"},
+        "severity": "medium",
+
+        "mitre_tactics": ["Discovery"],
+        "risk_scenario": "Network scanning activity detected by the IDS",
+    },
+    {
+        "rule_id": "MERAKI-004",
+        "title": "High-priority IDS alert left unblocked",
+        "logsource": {"category": "network_security"},
+        "selections": {"sel_unblocked_critical": {"action": "ids_alert", "blocked": False, "priority": "1"}},
+        "condition": {"kind": "match", "selection": "sel_unblocked_critical"},
+        "severity": "high",
+
+        "mitre_tactics": ["Command and Control"],
+        "risk_scenario": "Critical-priority IDS signature fired in detection-only mode and was not blocked",
+    },
+    {
+        "rule_id": "MERAKI-005",
+        "title": "IDS alert matched an indicator-of-compromise signature",
+        "logsource": {"category": "network_security"},
+        "selections": {"sel_compromise": {"action": "ids_alert", "message": {"contains": "INDICATOR-COMPROMISE"}}},
+        "condition": {"kind": "match", "selection": "sel_compromise"},
+        "severity": "medium",
+
+        "mitre_tactics": ["Command and Control"],
+        "risk_scenario": "Traffic matched a signature for activity typical of an already-compromised host"
+    },
+    {
+        "rule_id": "MERAKI-006",
+        "title": "Burst of IDS alerts for a single identity",
+        "logsource": {"category": "network_security"},
+        "selections": {"sel_ids_alert": {"action": "ids_alert"}},
+        # benign generator picks among 27 eligible devices and rolls ids_alert 45% of the time, so one
+        # identity-bearing device sees an IDS Alert roughly once every ~30+ hours - 5 in 5 minutes is far
+        # above that and comfortably below the simulator's 6-event injected burst scenario; provisional,
+        # confirm against Task 8's replay
+        "condition": {"kind": "count_threshold", "selection": "sel_ids_alert", "group_by": "identity_id", "window_minutes": 5, "min_count": 5},
+        "severity": "medium",
+
+        "mitre_tactics": ["Discovery"],
+        "risk_scenario": "Sustained IDS alert volume for one identity, consistent with scanning or probing",
+    },
+    {
+        "rule_id": "MERAKI-007",
+        "title": "IDS alert matched a sensitive-data signature",
+        "logsource": {"category": "network_security"},
+        "selections": {"sel_info_leak": {"action": "ids_alert", "message": {"contains": "SENSITIVE-DATA"}}},
+        "condition": {"kind": "match", "selection": "sel_info_leak"},
+        "severity": "high",
+
+        "mitre_tactics": ["Exfiltration"],
+        "risk_scenario": "Sensitive data (e.g. student SSNs) leaving the network detected by the IDS",
+    },
+    {
+        "rule_id": "MERAKI-008",
+        "title": "IDS alert matched a blocklisted host or user-agent signature",
+        "logsource": {"category": "network_security"},
+        "selections": {"sel_botnet": {"action": "ids_alert", "message": {"contains": "BLACKLIST"}}},
+        "condition": {"kind": "match", "selection": "sel_botnet"},
+        "severity": "medium",
+
+        "mitre_tactics": ["Command and Control"],
+        "risk_scenario": "Traffic to a known-bad host or from a known-malicious user agent detected by the IDS",
+    },
+    {
+        "rule_id": "MERAKI-009",
+        "title": "File scan flagged a downloaded file as malicious",
+        "logsource": {"category": "network_security"},
+        "selections": {"sel_malicious_file": {"action": "file_scanned", "disposition": "Malicious"}},
+        "condition": {"kind": "match", "selection": "sel_malicious_file"},
+        "severity": "high",
+
+        "mitre_tactics": ["Initial Access"],
+        "risk_scenario": "Malware download confirmed by security-appliance file scanning",
+    },
+    {
+        # keys on the requested uri, not canonicalName - canonicalName is AMP's threat name, not a file name.
+        # the vendor's File Scanned "action" lives in attributes as vendor_action (a bare "action" key is
+        # shadowed by NormalizedEvent.action during matching)
+        "rule_id": "MERAKI-010",
+        "title": "Downloaded file URL matched a common invoice-lure name",
+        "logsource": {"category": "network_security"},
+        "selections": {"sel_invoice_lure": {"action": "file_scanned", "uri": {"contains": "invoice"}}},
+        "condition": {"kind": "match", "selection": "sel_invoice_lure"},
+        "severity": "high",
+
+        "mitre_tactics": ["Execution"],
+        "risk_scenario": "Malicious-lure filename pattern commonly used in phishing attachments",
+    },
+    {
+        "rule_id": "MERAKI-011",
+        "title": "File scan observed a Windows executable download",
+        "logsource": {"category": "network_security"},
+        "selections": {"sel_exe_download": {"action": "file_scanned", "fileType": "MS_EXE"}},
+        "condition": {"kind": "match", "selection": "sel_exe_download"},
+        "severity": "medium",
+
+        "mitre_tactics": ["Initial Access"],
+        "risk_scenario": "Executable file downloaded over the network",
+    },
+    {
+        "rule_id": "MERAKI-012",
+        "title": "Unblocked IDS alert following a confirmed malicious file download",
+        "logsource": {"category": "network_security"},
+        "selections": {"sel_unblocked_ids_alert": {"action": "ids_alert", "blocked": False}},
+        "condition": {"kind": "sequence", "selection": "sel_unblocked_ids_alert", "after_rule_id": "MERAKI-009", "group_by": "identity_id", "window_minutes": 30},
+        "severity": "high",
+
+        "mitre_tactics": ["Initial Access", "Command and Control"],
+        "risk_scenario": "Malware download followed by unblocked command-and-control traffic from the same identity",
+    },
+    {
+        "rule_id": "MERAKI-013",
+        "title": "TLS decrypt failure to a dynamic-DNS host",
+        "logsource": {"category": "network_security"},
+        "selections": {"sel_ddns_tls": {"action": "tls_decrypt_alert", "serverName": {"contains": "duckdns.org"}}},
+        "condition": {"kind": "match", "selection": "sel_ddns_tls"},
+        "severity": "medium",
+
+        "mitre_tactics": ["Command and Control"],
+        "risk_scenario": "Encrypted session the MX couldn't inspect, to a free dynamic-DNS name commonly used for C2",
+    },
+    {
+        "rule_id": "MERAKI-014",
+        "title": "TLS decrypt failure on a non-standard port",
+        "logsource": {"category": "network_security"},
+        "selections": {"sel_decrypt_failed": {"action": "tls_decrypt_alert", "dport": [4443, 8443, 9001]}},
+        "condition": {"kind": "match", "selection": "sel_decrypt_failed"},
+        "severity": "medium",
+
+        "mitre_tactics": ["Command and Control"],
+        "risk_scenario": "Uninspectable TLS on a non-standard port (9001 is Tor's ORPort), consistent with custom encrypted command-and-control",
+    },
+    {
+        "rule_id": "MERAKI-015",
+        "title": "Burst of TLS decrypt alerts for a single identity",
+        "logsource": {"category": "network_security"},
+        "selections": {"sel_tls_decrypt_alert": {"action": "tls_decrypt_alert"}},
+        # tls_decrypt_alert is the rarest of the three benign event types (~15% of an already-sparse feed
+        # spread across 27 eligible devices) - 4 in 10 minutes for one identity is far above that baseline;
+        # no injector scenario exists yet for this one, so this is provisional, confirm against Task 8's replay
+        "condition": {"kind": "count_threshold", "selection": "sel_tls_decrypt_alert", "group_by": "identity_id", "window_minutes": 10, "min_count": 4},
+        "severity": "medium",
+
+        "mitre_tactics": ["Command and Control"],
+        "risk_scenario": "Sustained TLS decrypt-failure volume for one identity, consistent with encrypted command-and-control",
+    },
+]
+
+# MX firewall/URL syslog. group_by hostname: syslog carries no user, and hostname is what
+# Defender shares. thresholds sit well clear of the benign generator (see test_soc_e2e syslog replay)
+MERAKI_SYSLOG_RULES: list[dict] = [
+    {
+        "rule_id": "MERAKI-016",
+        "title": "Burst of firewall-denied connections from one host",
+        "logsource": {"category": "network_connection"},
+        "selections": {"sel_denied": {"action": "connection", "outcome": "denied"}},
+        # benign deny rate is ~2% spread over 27 hosts - a handful a day per host at most
+        "condition": {"kind": "count_threshold", "selection": "sel_denied", "group_by": "hostname", "window_minutes": 10, "min_count": 8},
+        "severity": "medium",
+
+        "mitre_tactics": ["Command and Control", "Discovery"],
+        "risk_scenario": "A host repeatedly hitting firewall deny rules - malware retrying blocked callbacks or a user hammering a blocked service",
+    },
+    {
+        "rule_id": "MERAKI-017",
+        "title": "Internal lateral-movement port sweep from one host",
+        "logsource": {"category": "network_connection"},
+        "selections": {"sel_lateral": {"action": "connection", "dst_internal": True, "dport": [445, 139, 3389, 22]}},
+        # counts connections, not distinct targets - the engine has no distinct-count; benign traffic never
+        # touches these ports internally
+        "condition": {"kind": "count_threshold", "selection": "sel_lateral", "group_by": "hostname", "window_minutes": 5, "min_count": 10},
+        "severity": "high",
+
+        "mitre_tactics": ["Discovery", "Lateral Movement"],
+        "risk_scenario": "A workstation sweeping SMB/RDP/SSH across internal hosts, typical of worm or hands-on-keyboard lateral movement",
+    },
+    {
+        "rule_id": "MERAKI-018",
+        "title": "Outbound connection on a telnet, Metasploit or IRC port",
+        "logsource": {"category": "network_connection"},
+        "selections": {"sel_bad_port": {"action": "connection", "dst_internal": False, "dport": [23, 4444, 6667]}},
+        "condition": {"kind": "match", "selection": "sel_bad_port"},
+        "severity": "medium",
+
+        "mitre_tactics": ["Command and Control"],
+        "risk_scenario": "Outbound traffic on ports classically used by reverse shells and IRC botnets",
+    },
+    {
+        "rule_id": "MERAKI-019",
+        "title": "Outbound RDP to the internet",
+        "logsource": {"category": "network_connection"},
+        "selections": {"sel_rdp_out": {"action": "connection", "dst_internal": False, "dport": 3389}},
+        "condition": {"kind": "match", "selection": "sel_rdp_out"},
+        "severity": "high",
+
+        "mitre_tactics": ["Command and Control", "Exfiltration"],
+        "risk_scenario": "A school host opening RDP to an external server, a common remote-control and exfiltration channel",
+    },
+    {
+        "rule_id": "MERAKI-020",
+        "title": "Outbound SMB to the internet",
+        "logsource": {"category": "network_connection"},
+        "selections": {"sel_smb_out": {"action": "connection", "dst_internal": False, "dport": 445}},
+        "condition": {"kind": "match", "selection": "sel_smb_out"},
+        "severity": "medium",
+
+        "mitre_tactics": ["Exfiltration", "Credential Access"],
+        "risk_scenario": "SMB leaving the network - NTLM hash leakage or file exfiltration to an external share",
+    },
+    {
+        "rule_id": "MERAKI-021",
+        "title": "DNS to an external resolver, bypassing the school DNS filter",
+        "logsource": {"category": "network_connection"},
+        "selections": {"sel_dns_bypass": {"action": "connection", "dst_internal": False, "dport": 53}},
+        "condition": {"kind": "match", "selection": "sel_dns_bypass"},
+        "severity": "low",
+
+        "mitre_tactics": ["Defense Evasion"],
+        "risk_scenario": "A host resolving names outside the school DNS server, sidestepping content filtering (CIPA) and DNS logging",
+    },
+    {
+        "rule_id": "MERAKI-022",
+        "title": "Connection to an IP on the threat-intelligence feeds",
+        "logsource": {"category": "network_connection"},
+        "selections": {"sel_ti_match": {"action": "connection", "ti_match": True}},
+        "condition": {"kind": "match", "selection": "sel_ti_match"},
+        "severity": "high",
+
+        "mitre_tactics": ["Command and Control"],
+        "risk_scenario": "A school host talking to an address the ThreatFox/URLhaus/AbuseIPDB/MalwareBazaar/Spamhaus feeds list as malicious",
+    },
+    {
+        "rule_id": "MERAKI-023",
+        "title": "Raw paste-site content fetched",
+        "logsource": {"category": "web_request"},
+        "selections": {"sel_paste_raw": {"action": "http_request", "url": {"contains": "pastebin.com/raw"}}},
+        "condition": {"kind": "match", "selection": "sel_paste_raw"},
+        "severity": "medium",
+
+        "mitre_tactics": ["Command and Control", "Execution"],
+        "risk_scenario": "Raw paste fetches are a common second-stage payload or config download channel",
+    },
+    {
+        "rule_id": "MERAKI-024",
+        "title": "Web proxy or anonymizer site visited",
+        "logsource": {"category": "web_request"},
+        "selections": {"sel_anonymizer": {"action": "http_request", "domain": ["hidemyass.com", "www.hidemyass.com", "proxysite.com", "www.proxysite.com", "croxyproxy.com", "www.croxyproxy.com"]}},
+        "condition": {"kind": "match", "selection": "sel_anonymizer"},
+        "severity": "low",
+
+        "mitre_tactics": ["Defense Evasion"],
+        "risk_scenario": "A student or attacker tunnelling around the school content filter through a web proxy",
+    },
+    {
+        "rule_id": "MERAKI-025",
+        "title": "Repeated requests to a dynamic-DNS host (beaconing)",
+        "logsource": {"category": "web_request"},
+        "selections": {"sel_ddns": {"action": "http_request", "domain": {"contains": "duckdns.org"}}},
+        "condition": {"kind": "count_threshold", "selection": "sel_ddns", "group_by": "hostname", "window_minutes": 15, "min_count": 6},
+        "severity": "medium",
+
+        "mitre_tactics": ["Command and Control"],
+        "risk_scenario": "Regular check-ins to a free dynamic-DNS name, the shape of malware beaconing to its C2",
+    },
+]
+
+CROSS_SOURCE_RULES: list[dict] = [
+    {
+        "rule_id": "XSRC-001",
+        "title": "Unblocked network security alert from an identity recently hit by a credential-stuffing burst",
+        "logsource": {"category": "network_security"},
+        "selections": {"sel_unblocked_alert": {"action": "ids_alert", "blocked": False}},
+        "condition": {"kind": "sequence", "selection": "sel_unblocked_alert", "after_rule_id": "AUTH-001", "group_by": "identity_id", "window_minutes": 15},
+        "severity": "high",
+
+        "mitre_tactics": ["Credential Access", "Command and Control"],
+        "risk_scenario": "Credential-stuffing login burst against an identity followed by a live, unblocked command-and-control callback from that same identity",
+    },
+    {
+        "rule_id": "XSRC-002",
+        "title": "Network C2 alert on a host that just ran encoded PowerShell",
+        "logsource": {"category": "network_security"},
+        "selections": {"sel_c2_alert": {"action": "ids_alert", "message": {"contains": "MALWARE-CNC"}}},
+        "condition": {"kind": "sequence", "selection": "sel_c2_alert", "after_rule_id": "DEFEND-005", "group_by": "hostname", "window_minutes": 30},
+        "severity": "high",
+
+        "mitre_tactics": ["Execution", "Command and Control"],
+        "risk_scenario": "Defender saw an encoded PowerShell launch and the MX then caught that same host calling out to C2",
+    },
+    {
+        "rule_id": "XSRC-003",
+        "title": "Process launched from a Temp folder after a malicious download on the same host",
+        "logsource": {"category": "process_execution"},
+        "selections": {"sel_temp_process": {"action": "process_created", "FolderPath": {"contains": "\\temp\\"}}},
+        "condition": {"kind": "sequence", "selection": "sel_temp_process", "after_rule_id": "MERAKI-009", "group_by": "hostname", "window_minutes": 30},
+        "severity": "critical",
+
+        "mitre_tactics": ["Initial Access", "Execution"],
+        "risk_scenario": "The MX's AMP flagged a malicious download and Defender then saw a binary run out of a Temp folder on that host",
+    },
+]
+
 def seed_rules() -> int:
     total = 0
     for rule in AD_IDENTITY_RULES:
@@ -400,5 +732,17 @@ def seed_rules() -> int:
     for rule in DEFENDER_PROCESS_RULES:
         upsert_rule(rule)
         get_or_create_rule_deployment(rule["rule_id"], "defender", "microsoft_defender_for_endpoint")
+        total += 1
+    for rule in MERAKI_NETWORK_RULES:
+        upsert_rule(rule)
+        get_or_create_rule_deployment(rule["rule_id"], "meraki", "cisco_meraki_mx")
+        total += 1
+    for rule in MERAKI_SYSLOG_RULES:
+        upsert_rule(rule)
+        get_or_create_rule_deployment(rule["rule_id"], "meraki", "cisco_meraki_mx")
+        total += 1
+    for rule in CROSS_SOURCE_RULES:
+        upsert_rule(rule)
+        get_or_create_rule_deployment(rule["rule_id"], "cross_source", "multi_vendor")
         total += 1
     return total

@@ -1,5 +1,5 @@
 import re
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from ipaddress import ip_address, ip_network
 from urllib.parse import urlsplit, urlunsplit
 
@@ -73,6 +73,12 @@ def _ad_attributes(event_id: int, event_data: dict, **extra):
     attributes.update(extra)
     return attributes
 
+# one host form across sources so cross-source rules can group_by hostname; raw payload keeps the FQDN
+def _canonical_hostname(name: str | None):
+    if not name or name == "-":
+        return None
+    return name.split(".", 1)[0].lower()
+
 # MDE DeviceProcessEvents columns
 DEFENDER_ATTRIBUTE_FIELDS = (
     "DeviceId", "ActionType", "FileName", "FolderPath", "SHA256", "ProcessId", "ProcessCommandLine",
@@ -89,10 +95,146 @@ def normalize_defender_event(raw_payload: dict) -> dict:
         "action": "process_created",
         "outcome": "observed",
         "username": raw_payload["AccountName"],
-        "hostname": raw_payload["DeviceName"],
+        "hostname": _canonical_hostname(raw_payload["DeviceName"]),
         "src_ip": None,
         "attributes": _defender_attributes(raw_payload),
         "event_time": datetime.fromisoformat(raw_payload["Timestamp"]),
+    }
+
+# per-eventType field names, from Meraki MX security appliance event log API
+IDS_ALERT_ATTRIBUTE_FIELDS = (
+    "deviceMac", "clientMac", "srcIp", "destIp", "protocol", "classification", "priority", "message",
+    "signature", "sigSource", "ruleId", "blocked",
+)
+# vendor "action" (Allowed/Blocked) is stored as vendor_action - a bare "action" key is shadowed by the
+# NormalizedEvent.action column during rule matching
+FILE_SCANNED_ATTRIBUTE_FIELDS = (
+    "clientName", "clientMac", "clientIp", "srcIp", "destIp", "protocol", "uri", "canonicalName",
+    "destinationPort", "fileHash", "fileType", "disposition", "fileSizeBytes",
+)
+TLS_DECRYPT_ALERT_ATTRIBUTE_FIELDS = (
+    "deviceMac", "clientName", "clientIp", "srcIp", "destIp", "protocol", "message", "serverName", "nbarApplication",
+    "sourcePort", "destinationPort", "errorCode", "direction",
+)
+
+MERAKI_ATTRIBUTE_FIELDS = {
+    "IDS Alert": IDS_ALERT_ATTRIBUTE_FIELDS,
+    "File Scanned": FILE_SCANNED_ATTRIBUTE_FIELDS,
+    "TLS Decrypt Alert": TLS_DECRYPT_ALERT_ATTRIBUTE_FIELDS,
+}
+
+MERAKI_ACTIONS = {
+    "IDS Alert": "ids_alert",
+    "File Scanned": "file_scanned",
+    "TLS Decrypt Alert": "tls_decrypt_alert",
+}
+
+# IDS/TLS carry "ip:port", File Scanned a bare ip
+def _split_host_port(value: str):
+    host, sep, port = value.rpartition(":")
+    if sep and port.isdigit() and host.count(".") == 3:
+        return host, int(port)
+    return value, None
+
+def _meraki_outcome(event_type: str, raw_payload: dict):
+    if event_type == "IDS Alert":
+        return "blocked" if raw_payload["blocked"] else "allowed"
+    if event_type == "File Scanned":
+        return raw_payload["action"].lower()
+    return "failed"
+
+def normalize_meraki_event(raw_payload: dict) -> dict:
+    event_type = raw_payload["eventType"]
+    src_ip, sport = _split_host_port(raw_payload["srcIp"])
+    dst_ip, dport = _split_host_port(raw_payload["destIp"])
+
+    attributes = {field: raw_payload[field] for field in MERAKI_ATTRIBUTE_FIELDS[event_type] if field in raw_payload}
+    sport = raw_payload.get("sourcePort", sport)
+    dport = raw_payload.get("destinationPort", dport)
+    if sport is not None:
+        attributes["sport"] = sport
+    if dport is not None:
+        attributes["dport"] = dport
+    if event_type == "File Scanned":
+        attributes["vendor_action"] = raw_payload["action"]
+
+    client_mac = raw_payload.get("clientMac")
+    return {
+        "category": "network_security",
+        "action": MERAKI_ACTIONS[event_type],
+        "outcome": _meraki_outcome(event_type, raw_payload),
+        "username": None,
+        "src_ip": src_ip,
+        "dst_ip": dst_ip,
+        "attributes": attributes,
+        "event_time": datetime.fromisoformat(raw_payload["ts"]),
+        "client_mac": client_mac.lower() if client_mac else None,
+        "client_ip": raw_payload.get("clientIp"),
+    }
+
+# Meraki MX syslog (RFC 5424 prefix as a collector receives it): "<134>1 <epoch.nanos> <device> <type> <body>"
+MERAKI_SYSLOG_HEADER = re.compile(r"^<\d+>1 (\d+)\.(\d+) (\S+) (firewall|urls) (.+)$")
+INTERNAL_NETWORK = ip_network("10.10.0.0/16")
+
+def _syslog_pairs(body: str) -> dict:
+    pairs = {}
+    for token in body.split():
+        key, sep, value = token.partition("=")
+        if not sep:
+            raise ValueError(f"bad syslog token: {token}")
+        pairs[key] = value
+    return pairs
+
+def _syslog_port(value: str) -> int:
+    if not value.isdigit():
+        raise ValueError(f"bad port: {value}")
+    return int(value)
+
+def normalize_meraki_syslog_line(line: str) -> dict:
+    match = MERAKI_SYSLOG_HEADER.match(line)
+    if not match:
+        raise ValueError("not a meraki firewall/urls syslog line")
+    seconds, fraction, _device, kind, body = match.groups()
+    event_time = datetime.fromtimestamp(int(seconds), timezone.utc) + timedelta(microseconds=int(fraction[:6].ljust(6, "0")))
+
+    marker = " pattern: " if kind == "firewall" else " request: "
+    fields, sep, tail = body.partition(marker)
+    if not sep:
+        raise ValueError(f"missing{marker.rstrip()}")
+    pairs = _syslog_pairs(fields)
+    try:
+        src, dst, mac = pairs["src"], pairs["dst"], pairs["mac"]
+    except KeyError as missing:
+        raise ValueError(f"missing {missing}")
+
+    src_ip, sport = _split_host_port(src)
+    dst_ip, dport = _split_host_port(dst)
+    attributes = {"mac": mac}
+
+    if kind == "firewall":
+        attributes.update({"protocol": pairs.get("protocol"), "sport": _syslog_port(pairs.get("sport", "")), "dport": _syslog_port(pairs.get("dport", "")), "pattern": tail})
+        category, action, event_type = "network_connection", "connection", "firewall"
+        outcome = "denied" if tail.startswith("deny") else "allowed"
+    else:
+        method, _, url = tail.partition(" ")
+        if not url:
+            raise ValueError("missing request url")
+        attributes.update({"sport": sport, "dport": dport, "method": method, "url": url, "domain": urlsplit(url).hostname})
+        category, action, event_type, outcome = "web_request", "http_request", "url", "observed"
+
+    attributes["dst_internal"] = ip_address(dst_ip) in INTERNAL_NETWORK
+
+    return {
+        "category": category,
+        "action": action,
+        "outcome": outcome,
+        "username": None,
+        "src_ip": src_ip,
+        "dst_ip": dst_ip,
+        "mac": mac.lower(),
+        "event_type": event_type,
+        "attributes": attributes,
+        "event_time": event_time,
     }
 
 def normalize_ad_event(raw_payload: dict) -> dict:
@@ -138,9 +280,7 @@ def normalize_ad_event(raw_payload: dict) -> dict:
 
     outcome = "success" if event_id == 4624 else "failure"
 
-    hostname = event_data.get("WorkstationName")
-    if not hostname or hostname == "-":
-        hostname = raw_payload.get("Computer")
+    hostname = _canonical_hostname(event_data.get("WorkstationName")) or _canonical_hostname(raw_payload.get("Computer"))
 
     extra = {"logon_id": event_data.get("TargetLogonId")} if event_id == 4624 else {}
     attributes = _ad_attributes(event_id, event_data, **extra)

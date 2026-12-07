@@ -1,8 +1,9 @@
 from unittest.mock import patch, MagicMock
+from datetime import datetime, timezone
 from sqlmodel import Session, select, func
-from database import upsert_identity, upsert_device, engine
-from models import Identity, SecurityEvent, NormalizedEvent
-from connectors import sync_ad_inventory, ingest_ad_events, ingest_defender_events
+from database import upsert_identity, upsert_device, upsert_dhcp_lease, get_device_by_mac, get_device_by_ip_at_time, engine
+from models import Identity, SecurityEvent, NormalizedEvent, Device, DHCPLease
+from connectors import sync_ad_inventory, ingest_ad_events, ingest_defender_events, ingest_meraki_events
 
 def test_upsert_identity_creates_then_updates(clean_db):
     first = upsert_identity("user-001", "jane.doe", "Jane Doe")
@@ -18,6 +19,39 @@ def test_upsert_device_creates_then_updates(clean_db):
     assert second.id == first.id
     assert second.hostname == "ws-001b"
 
+def test_upsert_device_persists_mac_and_owner(clean_db):
+    identity = upsert_identity("user-001", "jane.doe", "Jane Doe")
+    device = upsert_device("device-001", "ws-001", "workstation", mac_address="aa:bb:cc:dd:ee:01", primary_identity_id=identity.id)
+    assert device.mac_address == "aa:bb:cc:dd:ee:01"
+    assert device.primary_identity_id == identity.id
+
+def test_upsert_device_without_mac_or_owner_still_works(clean_db):
+    device = upsert_device("device-002", "fileserver-001", "server")
+    assert device.mac_address is None
+    assert device.primary_identity_id is None
+
+def test_get_device_by_mac_returns_matching_device(clean_db):
+    upsert_device("device-003", "ws-003", "workstation", mac_address="aa:bb:cc:dd:ee:03")
+    found = get_device_by_mac("aa:bb:cc:dd:ee:03")
+    assert found.external_id == "device-003"
+
+def test_get_device_by_mac_returns_none_for_unknown_mac(clean_db):
+    assert get_device_by_mac("00:00:00:00:00:00") is None
+
+def test_get_device_by_ip_at_time_resolves_via_active_lease(clean_db):
+    upsert_device("device-004", "ws-004", "workstation", mac_address="aa:bb:cc:dd:ee:04")
+    upsert_dhcp_lease("aa:bb:cc:dd:ee:04", "10.20.1.40", datetime(2026, 1, 1, tzinfo=timezone.utc), datetime(2026, 2, 1, tzinfo=timezone.utc))
+    found = get_device_by_ip_at_time("10.20.1.40", datetime(2026, 1, 15, tzinfo=timezone.utc))
+    assert found.external_id == "device-004"
+
+def test_get_device_by_ip_at_time_returns_none_outside_lease_window(clean_db):
+    upsert_device("device-005", "ws-005", "workstation", mac_address="aa:bb:cc:dd:ee:05")
+    upsert_dhcp_lease("aa:bb:cc:dd:ee:05", "10.20.1.50", datetime(2026, 1, 1, tzinfo=timezone.utc), datetime(2026, 2, 1, tzinfo=timezone.utc))
+    assert get_device_by_ip_at_time("10.20.1.50", datetime(2026, 3, 1, tzinfo=timezone.utc)) is None
+
+def test_get_device_by_ip_at_time_returns_none_for_unleased_ip(clean_db):
+    assert get_device_by_ip_at_time("10.20.1.99", datetime(2026, 1, 15, tzinfo=timezone.utc)) is None
+
 def test_sync_ad_inventory_persists_identities_and_devices(clean_db):
     mock_response = MagicMock()
     mock_response.json.return_value = {
@@ -31,6 +65,27 @@ def test_sync_ad_inventory_persists_identities_and_devices(clean_db):
 
     assert result == {"identities": 1, "devices": 1}
     mock_get.assert_called_once()
+
+def test_sync_ad_inventory_persists_mac_owner_and_leases(clean_db):
+    mock_response = MagicMock()
+    mock_response.json.return_value = {
+        "identities": [{"external_id": "user-001", "username": "jane.doe", "display_name": "Jane Doe"}],
+        "devices": [{"external_id": "device-001", "hostname": "ws-001", "device_type": "workstation", "mac_address": "aa:bb:cc:dd:ee:01", "primary_identity_id": "user-001", "ip": "10.20.1.1"}],
+        "leases": [{"mac": "aa:bb:cc:dd:ee:01", "ip": "10.20.1.1", "leased_at": "2026-01-01T00:00:00+00:00", "expires_at": "2027-01-01T00:00:00+00:00"}],
+    }
+    mock_response.raise_for_status.return_value = None
+
+    with patch("connectors.requests.get", return_value=mock_response):
+        sync_ad_inventory()
+
+    with Session(engine) as session:
+        device = session.exec(select(Device).where(Device.external_id == "device-001")).first()
+    assert device.mac_address == "aa:bb:cc:dd:ee:01"
+    assert device.primary_identity_id is not None
+
+    with Session(engine) as session:
+        lease_count = session.exec(select(func.count()).select_from(DHCPLease)).one()
+    assert lease_count == 1
 
 def test_sync_ad_inventory_is_idempotent_on_repeat_call(clean_db):
     mock_response = MagicMock()
@@ -226,3 +281,145 @@ def test_ingest_defender_events_skips_malformed_event_without_aborting_batch(cle
     assert result["fetched"] == 2
     assert result["persisted"] == 1
     assert result["skipped"] == 1
+
+def _ids_alert_event(message="POLICY-OTHER HTTP request by IPv4 address attempt", blocked=False, client_mac="11:22:33:44:55:66"):
+    return {"ts": "2026-01-01T12:00:03.123456Z", "eventType": "IDS Alert", "deviceMac": "aa:bb:cc:dd:ee:1d",
+            "clientMac": client_mac, "srcIp": "10.10.20.15:51544", "destIp": "185.220.101.7:443", "protocol": "tcp/ip",
+            "priority": "2", "classification": "30", "blocked": blocked, "message": message,
+            "signature": "1:23179:4", "sigSource": "", "ruleId": "meraki:intrusion/snort/GID/1/SID/23179"}
+
+def _tls_decrypt_alert_event(client_ip="10.10.20.30"):
+    return {"ts": "2026-01-01T12:10:00.000000Z", "eventType": "TLS Decrypt Alert", "deviceMac": "aa:bb:cc:dd:ee:1d",
+            "clientName": "ws-021", "clientIp": client_ip, "srcIp": f"{client_ip}:51000", "destIp": "17.248.150.20:443",
+            "protocol": "tcp", "sourcePort": 51000, "destinationPort": 443,
+            "message": "Connection to destination failed to be decrypted", "errorCode": 0,
+            "serverName": "gateway.icloud.com", "direction": 2, "nbarApplication": "icloud"}
+
+def test_ingest_meraki_events_stores_bare_ips_and_specific_event_type(clean_db):
+    ingest_meraki_events([_ids_alert_event()])
+    with Session(engine) as session:
+        normalized = session.exec(select(NormalizedEvent)).first()
+        raw = session.exec(select(SecurityEvent)).first()
+    assert (normalized.src_ip, normalized.dst_ip, normalized.outcome) == ("10.10.20.15", "185.220.101.7", "allowed")
+    assert raw.event_type == "ids_alert"
+    assert raw.payload["srcIp"] == "10.10.20.15:51544"
+
+def test_ingest_meraki_events_resolves_uppercase_client_mac(clean_db):
+    upsert_device("device-001", "ws-001", "workstation", mac_address="11:22:33:44:55:66")
+    ingest_meraki_events([_ids_alert_event(client_mac="11:22:33:44:55:66".upper())])
+    with Session(engine) as session:
+        normalized = session.exec(select(NormalizedEvent)).first()
+    assert normalized.hostname == "ws-001"
+
+def test_ingest_meraki_events_resolves_identity_via_mac(clean_db):
+    identity = upsert_identity("user-001", "jane.doe", "Jane Doe")
+    upsert_device("device-001", "ws-001", "workstation", mac_address="11:22:33:44:55:66", primary_identity_id=identity.id)
+    result = ingest_meraki_events([_ids_alert_event(client_mac="11:22:33:44:55:66")])
+    assert result["persisted"] == 1
+    with Session(engine) as session:
+        normalized = session.exec(select(NormalizedEvent)).first()
+    assert normalized.identity_id == identity.id
+    assert normalized.device_id is not None
+    assert normalized.hostname == "ws-001"
+
+def test_ingest_meraki_events_resolves_identity_via_dhcp_lease_for_tls_decrypt_alert(clean_db):
+    identity = upsert_identity("user-002", "john.smith", "John Smith")
+    upsert_device("device-002", "ws-002", "workstation", mac_address="aa:aa:aa:aa:aa:aa", primary_identity_id=identity.id)
+    upsert_dhcp_lease("aa:aa:aa:aa:aa:aa", "10.10.20.30", datetime(2026, 1, 1, tzinfo=timezone.utc), datetime(2026, 2, 1, tzinfo=timezone.utc))
+    result = ingest_meraki_events([_tls_decrypt_alert_event(client_ip="10.10.20.30")])
+    with Session(engine) as session:
+        normalized = session.exec(select(NormalizedEvent)).first()
+    assert normalized.identity_id == identity.id
+
+def test_ingest_meraki_events_leaves_identity_none_when_unresolvable(clean_db):
+    result = ingest_meraki_events([_ids_alert_event(client_mac="ff:ff:ff:ff:ff:ff")])
+    with Session(engine) as session:
+        normalized = session.exec(select(NormalizedEvent)).first()
+    assert normalized.identity_id is None
+    assert normalized.device_id is None
+
+def test_ingest_meraki_events_is_idempotent_on_replay(clean_db):
+    event = _ids_alert_event()
+    ingest_meraki_events([event])
+    ingest_meraki_events([event])
+    with Session(engine) as session:
+        count = session.exec(select(func.count()).select_from(NormalizedEvent)).one()
+    assert count == 1
+
+def _link_response(events, link=None):
+    response = MagicMock()
+    response.raise_for_status.return_value = None
+    response.json.return_value = events
+    response.links = {"next": {"url": link, "rel": "next"}} if link else {}
+    return response
+
+def test_meraki_connector_reads_next_cursor_from_link_header():
+    from connectors import MerakiConnector
+    link = "http://sim/sim/meraki/api/v1/organizations/549236/appliance/security/events?perPage=100&startingAfter=100"
+    with patch("connectors.requests.get", return_value=_link_response([_ids_alert_event()], link)) as get:
+        batch = MerakiConnector().fetch("0")
+    assert batch == {"events": [_ids_alert_event()], "next_cursor": "100"}
+    url = get.call_args.args[0]
+    assert url.endswith("/sim/meraki/api/v1/organizations/549236/appliance/security/events")
+    assert get.call_args.kwargs["params"] == {"perPage": 100, "startingAfter": "0"}
+
+def test_meraki_connector_has_no_next_cursor_without_link_header():
+    from connectors import MerakiConnector
+    with patch("connectors.requests.get", return_value=_link_response([])) as get:
+        batch = MerakiConnector().fetch(None)
+    assert batch == {"events": [], "next_cursor": None}
+    assert get.call_args.kwargs["params"] == {"perPage": 100}
+
+SYSLOG_FW_LINE = "<134>1 1767268804.223456789 mx-edge firewall src=10.10.20.15 dst=198.51.100.77 mac=11:22:33:44:55:66 protocol=tcp sport=51544 dport=443 pattern: allow all"
+SYSLOG_URL_LINE = "<134>1 1767268805.323456789 mx-edge urls src=10.10.20.15:52345 dst=142.250.72.14:443 mac=11:22:33:44:55:66 request: GET https://classroom.google.com/"
+
+def test_ingest_meraki_syslog_lines_resolves_host_and_keeps_raw_line(clean_db):
+    from connectors import ingest_meraki_syslog_lines
+    upsert_device("device-001", "ws-001", "workstation", mac_address="11:22:33:44:55:66")
+    result = ingest_meraki_syslog_lines([SYSLOG_FW_LINE, SYSLOG_URL_LINE])
+    assert result["persisted"] == 2
+    with Session(engine) as session:
+        normalized = session.exec(select(NormalizedEvent).order_by(NormalizedEvent.event_time)).all()
+        raw = session.exec(select(SecurityEvent).order_by(SecurityEvent.occurred_at)).all()
+    assert [n.hostname for n in normalized] == ["ws-001", "ws-001"]
+    assert [n.category for n in normalized] == ["network_connection", "web_request"]
+    assert normalized[0].dst_ip == "198.51.100.77" and normalized[0].source == "meraki"
+    assert [r.payload for r in raw] == [{"syslog": SYSLOG_FW_LINE}, {"syslog": SYSLOG_URL_LINE}]
+    assert [r.event_type for r in raw] == ["firewall", "url"]
+
+def test_ingest_meraki_syslog_lines_falls_back_to_dhcp_lease(clean_db):
+    from connectors import ingest_meraki_syslog_lines
+    upsert_device("device-002", "ws-002", "workstation", mac_address="aa:aa:aa:aa:aa:aa")
+    upsert_dhcp_lease("aa:aa:aa:aa:aa:aa", "10.10.20.15", datetime(2026, 1, 1, tzinfo=timezone.utc), datetime(2026, 2, 1, tzinfo=timezone.utc))
+    ingest_meraki_syslog_lines([SYSLOG_FW_LINE])
+    with Session(engine) as session:
+        assert session.exec(select(NormalizedEvent)).first().hostname == "ws-002"
+
+def test_ingest_meraki_syslog_lines_skips_malformed_and_is_idempotent(clean_db):
+    from connectors import ingest_meraki_syslog_lines
+    result = ingest_meraki_syslog_lines(["garbage", SYSLOG_FW_LINE])
+    assert (result["fetched"], result["persisted"], result["skipped"]) == (2, 1, 1)
+    assert ingest_meraki_syslog_lines([SYSLOG_FW_LINE])["persisted"] == 0
+
+def test_ingest_meraki_syslog_lines_flags_threat_feed_destination(clean_db):
+    from connectors import ingest_meraki_syslog_lines
+    from database import upsert_indicator
+    upsert_indicator("ipv4", "198.51.100.77", datetime(2026, 1, 1, tzinfo=timezone.utc))
+    ingest_meraki_syslog_lines([SYSLOG_FW_LINE, SYSLOG_URL_LINE])
+    with Session(engine) as session:
+        flags = {n.dst_ip: n.attributes["ti_match"] for n in session.exec(select(NormalizedEvent)).all()}
+    assert flags == {"198.51.100.77": True, "142.250.72.14": False}
+
+def test_is_known_malicious_ip_is_false_with_no_indicators(clean_db):
+    from database import is_known_malicious_ip
+    assert is_known_malicious_ip("198.51.100.77") is False
+
+def test_meraki_syslog_connector_fetches_lines():
+    from connectors import MerakiSyslogConnector
+    response = MagicMock()
+    response.raise_for_status.return_value = None
+    response.json.return_value = {"lines": [SYSLOG_FW_LINE], "next_cursor": "1"}
+    with patch("connectors.requests.get", return_value=response) as get:
+        batch = MerakiSyslogConnector().fetch("0")
+    assert batch == {"events": [SYSLOG_FW_LINE], "next_cursor": "1"}
+    assert get.call_args.args[0].endswith("/sim/meraki/syslog") and get.call_args.kwargs["params"] == {"cursor": "0"}

@@ -27,7 +27,7 @@ def test_get_rules_as_analyst_returns_seeded_batch(clean_db):
     r = client.get("/rules", headers=headers)
 
     assert r.status_code == 200
-    assert len(r.json()) == 34
+    assert len(r.json()) == 62
 
 def test_get_rules_requires_authentication(clean_db):
     r = client.get("/rules")
@@ -90,7 +90,7 @@ def test_get_mitre_tactics_returns_distinct_values(clean_db):
     assert r.status_code == 200
     assert r.json() == [
         "Command and Control", "Credential Access", "Defense Evasion", "Discovery",
-        "Execution", "Impact", "Initial Access", "Persistence", "Privilege Escalation",
+        "Execution", "Exfiltration", "Impact", "Initial Access", "Lateral Movement", "Persistence", "Privilege Escalation",
     ]
 
 def test_untagged_rule_does_not_break_rules_or_tag_endpoints(clean_db):

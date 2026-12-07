@@ -4,7 +4,7 @@ from sqlmodel import Session, select
 from sqlalchemy import func
 from database import engine, get_or_create_connector_state
 from models import SecurityEvent, NormalizedEvent
-from tasks import poll_ad_connector, poll_defender_connector
+from tasks import poll_ad_connector, poll_defender_connector, poll_meraki_connector
 
 BASE_TIME = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
 
@@ -87,6 +87,48 @@ def _mock_defender_get(url, params=None, timeout=10):
 
     return response
 
+def _meraki_event(index: int, time: datetime):
+    return {
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+        "eventType": "IDS Alert",
+        "deviceMac": "aa:bb:cc:dd:ee:1d",
+        "clientMac": f"aa:bb:cc:11:22:{index:02x}",
+        "srcIp": f"10.10.20.{10 + index}:5{1000 + index}",
+        "destIp": f"203.0.113.{10 + index}:443",
+        "protocol": "tcp/ip",
+        "priority": "3",
+        "classification": "3",
+        "blocked": False,
+        "message": "PROTOCOL-DNS dns response for rfc1918 10/8 address detected",
+        "signature": "1:13249:9",
+        "sigSource": "",
+        "ruleId": "meraki:intrusion/snort/GID/1/SID/13249",
+    }
+
+ALL_MERAKI_EVENTS = [_meraki_event(i, BASE_TIME + timedelta(minutes=i)) for i in range(3)]
+
+# real Dashboard API paging: bare array body, next page in the Link header
+def _mock_meraki_get(url, params=None, timeout=10):
+    response = MagicMock()
+    response.raise_for_status.return_value = None
+
+    cursor = int(params["startingAfter"]) if params and params.get("startingAfter") else 0
+    batch = ALL_MERAKI_EVENTS[cursor:cursor + 2]
+    next_offset = cursor + len(batch)
+    response.json.return_value = batch
+    response.links = {"next": {"url": f"{url}?perPage=2&startingAfter={next_offset}", "rel": "next"}} if next_offset < len(ALL_MERAKI_EVENTS) else {}
+
+    return response
+
+def test_poll_meraki_connector_ingests_evaluates_and_advances_cursor(clean_db):
+    with patch("connectors.requests.get", side_effect=_mock_meraki_get):
+        poll_meraki_connector()
+    state = get_or_create_connector_state("meraki")
+    assert state.cursor == "2"
+    with Session(engine) as session:
+        raw_count = session.exec(select(func.count()).select_from(SecurityEvent)).one()
+    assert raw_count == 2
+
 def test_poll_defender_connector_ingests_evaluates_and_advances_cursor(clean_db):
     with patch("connectors.requests.get", side_effect=_mock_defender_get):
         poll_defender_connector()
@@ -140,3 +182,26 @@ def test_poll_ad_connector_does_not_duplicate_once_the_feed_is_exhausted(clean_d
     with Session(engine) as session:
         raw_count = session.exec(select(func.count()).select_from(SecurityEvent)).one()
     assert raw_count == 4
+
+SYSLOG_LINES = [f"<134>1 {1767268800 + i}.000000000 mx-edge firewall src=10.10.20.{10 + i} dst=142.250.72.14 mac=AA:BB:CC:11:22:{i:02X} protocol=tcp sport={51000 + i} dport=443 pattern: allow all" for i in range(3)]
+
+def _mock_syslog_get(url, params=None, timeout=10):
+    response = MagicMock()
+    response.raise_for_status.return_value = None
+    cursor = int(params["cursor"]) if params and params.get("cursor") else 0
+    batch = SYSLOG_LINES[cursor:cursor + 2]
+    next_offset = cursor + len(batch)
+    response.json.return_value = {"lines": batch, "next_cursor": str(next_offset) if next_offset < len(SYSLOG_LINES) else None}
+    return response
+
+def test_poll_meraki_syslog_ingests_and_advances_its_own_cursor(clean_db):
+    from tasks import poll_meraki_syslog
+    with patch("connectors.requests.get", side_effect=_mock_syslog_get):
+        poll_meraki_syslog()
+    assert get_or_create_connector_state("meraki_syslog").cursor == "2"
+    with Session(engine) as session:
+        assert session.exec(select(func.count()).select_from(SecurityEvent)).one() == 2
+
+def test_meraki_syslog_poll_is_scheduled():
+    from celery_app import celery_app
+    assert any(entry["task"] == "tasks.poll_meraki_syslog" for entry in celery_app.conf.beat_schedule.values())

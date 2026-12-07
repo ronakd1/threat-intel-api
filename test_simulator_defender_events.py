@@ -5,7 +5,7 @@ from simulator.defender_events import generate_benign_defender_events, inject_lo
 START_TIME = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
 def test_generate_benign_defender_events_never_matches_any_defend_rule_pattern():
-    identities, devices = generate_inventory(seed=42)
+    identities, devices, _ = generate_inventory(seed=42)
     events = generate_benign_defender_events(seed=42, identities=identities, devices=devices, count=500, start_time=START_TIME)
     for event in events:
         cmd = event["ProcessCommandLine"].lower()
@@ -22,7 +22,7 @@ def test_generate_benign_defender_events_never_matches_any_defend_rule_pattern()
             assert event["InitiatingProcessFileName"] not in ("winword.exe", "excel.exe", "powerpnt.exe", "outlook.exe")
 
 def test_inject_lolbin_then_persistence_scenario_produces_matching_pair():
-    identities, devices = generate_inventory(seed=42)
+    identities, devices, _ = generate_inventory(seed=42)
     events = generate_benign_defender_events(seed=42, identities=identities, devices=devices, count=100, start_time=START_TIME)
     events = inject_lolbin_then_persistence_scenario(events, seed=42, identities=identities, devices=devices, at_index=50)
     injected = events[51:53]
@@ -31,7 +31,7 @@ def test_inject_lolbin_then_persistence_scenario_produces_matching_pair():
     assert injected[0]["DeviceName"] == injected[1]["DeviceName"]
 
 def test_inject_shadow_copy_then_admin_scenario_produces_matching_pair():
-    identities, devices = generate_inventory(seed=42)
+    identities, devices, _ = generate_inventory(seed=42)
     events = generate_benign_defender_events(seed=42, identities=identities, devices=devices, count=100, start_time=START_TIME)
     events = inject_shadow_copy_then_admin_scenario(events, seed=42, identities=identities, devices=devices, at_index=50)
     injected = events[51:53]

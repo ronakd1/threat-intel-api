@@ -1,6 +1,6 @@
 import pytest
 from datetime import datetime, timezone
-from normalization import normalize_ip, normalize_domain, normalize_url, normalize_hash, normalize_cidr, normalize_ad_event, normalize_defender_event
+from normalization import normalize_ip, normalize_domain, normalize_url, normalize_hash, normalize_cidr, normalize_ad_event, normalize_defender_event, normalize_meraki_event, _canonical_hostname, normalize_meraki_syslog_line
 
 def test_normalize_ip_returns_type_and_canonical_value():
     result = normalize_ip("8.8.8.8")
@@ -244,7 +244,7 @@ def test_normalize_defender_event_maps_core_fields():
     assert result["action"] == "process_created"
     assert result["outcome"] == "observed"
     assert result["username"] == "jane.doe"
-    assert result["hostname"] == "ws-001.corp.local"
+    assert result["hostname"] == "ws-001"
     assert result["src_ip"] is None
     assert result["event_time"] == datetime(2026, 1, 1, 12, 0, 3, 123456, tzinfo=timezone.utc)
 
@@ -261,3 +261,117 @@ def test_normalize_defender_event_does_not_duplicate_top_level_fields_into_attri
     assert "Timestamp" not in attributes
     assert "DeviceName" not in attributes
     assert "AccountName" not in attributes
+
+# verbatim from developer.cisco.com getOrganizationApplianceSecurityEvents sample response
+REAL_FILE_SAMPLE = {"ts": "2018-02-11T00:00:00.090210Z", "eventType": "File Scanned", "clientName": "COMPUTER-M-V78J",
+    "clientMac": "10:dd:b1:eb:88:f8", "clientIp": "192.168.128.2", "srcIp": "192.168.128.2", "destIp": "119.192.233.48",
+    "protocol": "http", "uri": "http://www.favorite-icons.com/program/FavoriteIconsUninstall.exe",
+    "canonicalName": "PUA.Win.Dropper.Kraddare::1201", "destinationPort": 80,
+    "fileHash": "3ec1b9a95fe62aa25fc959643a0f227b76d253094681934daaf628d3574b3463", "fileType": "MS_EXE",
+    "fileSizeBytes": 193688, "disposition": "Malicious", "action": "Blocked"}
+REAL_IDS_SAMPLE = {"ts": "2018-02-11T00:00:00.090210Z", "eventType": "IDS Alert", "deviceMac": "00:18:0a:01:02:03",
+    "clientMac": "A1:B2:C3:D4:E5:F6", "srcIp": "1.2.3.4:34195", "destIp": "10.20.30.40:80", "protocol": "tcp/ip",
+    "priority": "2", "classification": "4", "blocked": True, "message": "SERVER-WEBAPP JBoss JMX console access attempt",
+    "signature": "1:21516:9", "sigSource": "", "ruleId": "meraki:intrusion/snort/GID/1/SID/26267"}
+REAL_TLS_SAMPLE = {"ts": "2018-02-11T00:00:00.090210Z", "eventType": "TLS Decrypt Alert", "deviceMac": "00:18:0a:01:02:03",
+    "clientName": "COMPUTER-M-V78J", "clientIp": "192.168.128.2", "srcIp": "192.168.128.2:51528",
+    "destIp": "119.192.233.48:443", "protocol": "tcp", "sourcePort": 51528, "destinationPort": 443,
+    "message": "Connection to destination failed to be decrypted", "errorCode": 0, "serverName": "www.example.com",
+    "direction": 2, "nbarApplication": "web-browsing"}
+
+def test_normalize_meraki_event_maps_ids_alert_core_fields():
+    result = normalize_meraki_event(REAL_IDS_SAMPLE)
+    assert (result["category"], result["action"], result["outcome"]) == ("network_security", "ids_alert", "blocked")
+    assert result["username"] is None
+    assert (result["src_ip"], result["dst_ip"]) == ("1.2.3.4", "10.20.30.40")
+    assert result["client_mac"] == "a1:b2:c3:d4:e5:f6"
+    assert result["client_ip"] is None
+    assert result["event_time"] == datetime(2018, 2, 11, 0, 0, 0, 90210, tzinfo=timezone.utc)
+
+def test_normalize_meraki_event_ids_alert_attributes_keep_raw_and_add_ports():
+    attributes = normalize_meraki_event(REAL_IDS_SAMPLE)["attributes"]
+    assert attributes["srcIp"] == "1.2.3.4:34195" and attributes["destIp"] == "10.20.30.40:80"
+    assert (attributes["sport"], attributes["dport"]) == (34195, 80)
+    assert attributes["message"] == "SERVER-WEBAPP JBoss JMX console access attempt"
+    assert attributes["blocked"] is True and attributes["priority"] == "2" and attributes["classification"] == "4"
+
+def test_normalize_meraki_event_unblocked_ids_alert_is_allowed():
+    assert normalize_meraki_event({**REAL_IDS_SAMPLE, "blocked": False})["outcome"] == "allowed"
+
+def test_normalize_meraki_event_tolerates_ip_without_port():
+    result = normalize_meraki_event({**REAL_IDS_SAMPLE, "srcIp": "10.10.20.5"})
+    assert result["src_ip"] == "10.10.20.5"
+    assert "sport" not in result["attributes"]
+
+def test_normalize_meraki_event_file_scanned_maps_outcome_and_renames_vendor_action():
+    result = normalize_meraki_event(REAL_FILE_SAMPLE)
+    assert (result["action"], result["outcome"]) == ("file_scanned", "blocked")
+    assert (result["src_ip"], result["dst_ip"]) == ("192.168.128.2", "119.192.233.48")
+    assert result["client_ip"] == "192.168.128.2"
+    assert result["attributes"]["vendor_action"] == "Blocked"
+    assert "action" not in result["attributes"]
+    assert result["attributes"]["disposition"] == "Malicious" and result["attributes"]["dport"] == 80
+    assert normalize_meraki_event({**REAL_FILE_SAMPLE, "action": "Allowed"})["outcome"] == "allowed"
+
+def test_normalize_meraki_event_tls_decrypt_alert():
+    result = normalize_meraki_event(REAL_TLS_SAMPLE)
+    assert (result["action"], result["outcome"]) == ("tls_decrypt_alert", "failed")
+    assert result["client_mac"] is None and result["client_ip"] == "192.168.128.2"
+    assert (result["src_ip"], result["dst_ip"]) == ("192.168.128.2", "119.192.233.48")
+    assert (result["attributes"]["sport"], result["attributes"]["dport"]) == (51528, 443)
+    assert result["attributes"]["serverName"] == "www.example.com" and result["attributes"]["deviceMac"] == "00:18:0a:01:02:03"
+
+def test_normalize_meraki_event_does_not_duplicate_top_level_fields_into_attributes():
+    attributes = normalize_meraki_event(REAL_IDS_SAMPLE)["attributes"]
+    assert "ts" not in attributes
+    assert "eventType" not in attributes
+
+def test_canonical_hostname_strips_domain_and_lowercases():
+    assert _canonical_hostname("WS-001.corp.local") == "ws-001"
+    assert _canonical_hostname("ws-001") == "ws-001"
+    assert _canonical_hostname("-") is None
+    assert _canonical_hostname("") is None
+    assert _canonical_hostname(None) is None
+
+def test_normalize_defender_event_uses_short_hostname():
+    assert normalize_defender_event(_defender_event())["hostname"] == "ws-001"
+
+def test_normalize_ad_event_computer_fallback_uses_short_hostname():
+    event = _ad_event(4624)
+    event["EventData"]["WorkstationName"] = "-"
+    assert normalize_ad_event(event)["hostname"] == "dc01"
+
+SYSLOG_FW = "<134>1 1767268804.223456789 mx-edge firewall src=10.10.30.8 dst=8.8.8.8 mac=AA:BB:CC:DD:EE:08 protocol=udp sport=61001 dport=53 pattern: deny all"
+SYSLOG_URL = "<134>1 1767268805.323456789 mx-edge urls src=10.10.20.5:52345 dst=142.250.72.14:443 mac=AA:BB:CC:DD:EE:05 request: GET https://classroom.google.com/"
+
+def test_normalize_meraki_syslog_firewall_line():
+    n = normalize_meraki_syslog_line(SYSLOG_FW)
+    assert (n["category"], n["action"], n["outcome"], n["event_type"]) == ("network_connection", "connection", "denied", "firewall")
+    assert (n["src_ip"], n["dst_ip"], n["mac"]) == ("10.10.30.8", "8.8.8.8", "aa:bb:cc:dd:ee:08")
+    assert n["attributes"] == {"mac": "AA:BB:CC:DD:EE:08", "protocol": "udp", "sport": 61001, "dport": 53, "pattern": "deny all", "dst_internal": False}
+    assert n["event_time"] == datetime(2026, 1, 1, 12, 0, 4, 223456, tzinfo=timezone.utc)
+
+def test_normalize_meraki_syslog_firewall_allow_to_internal():
+    n = normalize_meraki_syslog_line(SYSLOG_FW.replace("dst=8.8.8.8", "dst=10.10.10.53").replace("deny all", "allow all"))
+    assert n["outcome"] == "allowed" and n["attributes"]["dst_internal"] is True
+
+def test_normalize_meraki_syslog_url_line():
+    n = normalize_meraki_syslog_line(SYSLOG_URL)
+    assert (n["category"], n["action"], n["outcome"], n["event_type"]) == ("web_request", "http_request", "observed", "url")
+    assert (n["src_ip"], n["dst_ip"]) == ("10.10.20.5", "142.250.72.14")
+    a = n["attributes"]
+    assert (a["method"], a["url"], a["domain"]) == ("GET", "https://classroom.google.com/", "classroom.google.com")
+    assert (a["sport"], a["dport"], a["dst_internal"]) == (52345, 443, False)
+
+@pytest.mark.parametrize("bad", [
+    "garbage",
+    "",
+    SYSLOG_FW.replace(" firewall ", " events "),
+    SYSLOG_FW.replace("src=10.10.30.8 ", ""),
+    SYSLOG_FW.replace(" pattern: deny all", ""),
+    SYSLOG_URL.replace(" request: GET https://classroom.google.com/", ""),
+    SYSLOG_FW.replace("dport=53", "dport=fifty"),
+])
+def test_normalize_meraki_syslog_rejects_malformed_lines(bad):
+    with pytest.raises(ValueError):
+        normalize_meraki_syslog_line(bad)

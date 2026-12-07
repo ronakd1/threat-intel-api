@@ -29,3 +29,16 @@ export const listEvents = (filters: EventFilters = {}) => {
   const query = params.toString()
   return apiFetch<EventOut[]>(`/events${query ? `?${query}` : ""}`)
 }
+
+export type RawEventOut = {
+  source: string
+  event_type: string
+  payload: Record<string, unknown>
+}
+
+export type EventDetailOut = EventOut & {
+  attributes: Record<string, unknown>
+  raw: RawEventOut
+}
+
+export const getEvent = (id: number) => apiFetch<EventDetailOut>(`/events/${id}`)

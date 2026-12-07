@@ -1,10 +1,12 @@
 import hashlib
 import json
+from datetime import datetime
 from typing import Protocol, TypedDict
 import requests
-from config import SIMULATOR_URL
-from database import upsert_identity, upsert_device, insert_security_event, insert_normalized_event, get_identity_by_username, security_event_exists
-from normalization import normalize_ad_event, normalize_defender_event
+from urllib.parse import urlparse, parse_qs
+from config import SIMULATOR_URL, MERAKI_ORG_ID
+from database import upsert_identity, upsert_device, upsert_dhcp_lease, insert_security_event, insert_normalized_event, get_identity_by_username, get_identity_by_external_id, security_event_exists, get_device_by_mac, get_device_by_ip_at_time, is_known_malicious_ip
+from normalization import normalize_ad_event, normalize_defender_event, normalize_meraki_event, normalize_meraki_syslog_line
 
 class EventBatch(TypedDict):
     events: list[dict]
@@ -131,6 +133,133 @@ def ingest_defender_events(events: list[dict]) -> dict:
 
     return {"fetched": len(events), "persisted": persisted, "skipped": skipped, "normalized_events": normalized_events}
 
+class MerakiConnector:
+    source = "meraki"
+
+    # real Dashboard API paging: cursor is the startingAfter token from the Link header's rel=next
+    def fetch(self, cursor: str | None) -> EventBatch:
+        params = {"perPage": 100, "startingAfter": cursor} if cursor else {"perPage": 100}
+        response = requests.get(f"{SIMULATOR_URL}/sim/meraki/api/v1/organizations/{MERAKI_ORG_ID}/appliance/security/events", params=params, timeout=10)
+        response.raise_for_status()
+        next_url = response.links.get("next", {}).get("url")
+        next_cursor = parse_qs(urlparse(next_url).query).get("startingAfter", [None])[0] if next_url else None
+        return {"events": response.json(), "next_cursor": next_cursor}
+
+def _external_meraki_event_id(raw_event: dict) -> str:
+    fingerprint = f"{raw_event['eventType']}:{raw_event['ts']}:{raw_event.get('clientMac') or raw_event.get('clientIp', '')}:{json.dumps(raw_event, sort_keys=True)}"
+    return hashlib.sha256(fingerprint.encode()).hexdigest()
+
+def ingest_meraki_events(events: list[dict]) -> dict:
+    persisted = 0
+    skipped = 0
+    normalized_events = []
+
+    for event in events:
+        try:
+            normalized = normalize_meraki_event(event)
+            external_event_id = _external_meraki_event_id(event)
+        except (KeyError, TypeError, ValueError):
+            skipped += 1
+            continue
+
+        if security_event_exists("meraki", external_event_id):
+            continue
+
+        if normalized["client_mac"]:
+            device = get_device_by_mac(normalized["client_mac"])
+        elif normalized["client_ip"]:
+            device = get_device_by_ip_at_time(normalized["client_ip"], normalized["event_time"])
+        else:
+            device = None
+
+        raw_event = insert_security_event(
+            source="meraki",
+            external_event_id=external_event_id,
+            occurred_at=normalized["event_time"],
+            event_type=normalized["action"],
+            hostname=device.hostname if device else None,
+            payload=event,
+        )
+
+        normalized_event = insert_normalized_event(
+            raw_event_id=raw_event.id,
+            source="meraki",
+            category=normalized["category"],
+            action=normalized["action"],
+            outcome=normalized["outcome"],
+            identity_id=device.primary_identity_id if device else None,
+            device_id=device.id if device else None,
+            hostname=device.hostname if device else None,
+            src_ip=normalized["src_ip"],
+            dst_ip=normalized["dst_ip"],
+            severity="low",
+            attributes=normalized.get("attributes", {}),
+            event_time=normalized["event_time"],
+        )
+        normalized_events.append(normalized_event)
+        persisted += 1
+
+    return {"fetched": len(events), "persisted": persisted, "skipped": skipped, "normalized_events": normalized_events}
+
+class MerakiSyslogConnector:
+    source = "meraki"
+
+    def fetch(self, cursor: str | None) -> EventBatch:
+        params = {"cursor": cursor} if cursor else {}
+        response = requests.get(f"{SIMULATOR_URL}/sim/meraki/syslog", params=params, timeout=10)
+        response.raise_for_status()
+        data = response.json()
+        return {"events": data["lines"], "next_cursor": data["next_cursor"]}
+
+def ingest_meraki_syslog_lines(lines: list[str]) -> dict:
+    persisted = 0
+    skipped = 0
+    normalized_events = []
+
+    for line in lines:
+        try:
+            normalized = normalize_meraki_syslog_line(line)
+        except (KeyError, TypeError, ValueError):
+            skipped += 1
+            continue
+
+        external_event_id = hashlib.sha256(line.encode()).hexdigest()
+        if security_event_exists("meraki", external_event_id):
+            continue
+
+        device = get_device_by_mac(normalized["mac"]) or get_device_by_ip_at_time(normalized["src_ip"], normalized["event_time"])
+        attributes = normalized["attributes"]
+        attributes["ti_match"] = not attributes["dst_internal"] and is_known_malicious_ip(normalized["dst_ip"])
+
+        raw_event = insert_security_event(
+            source="meraki",
+            external_event_id=external_event_id,
+            occurred_at=normalized["event_time"],
+            event_type=normalized["event_type"],
+            hostname=device.hostname if device else None,
+            payload={"syslog": line},
+        )
+
+        normalized_event = insert_normalized_event(
+            raw_event_id=raw_event.id,
+            source="meraki",
+            category=normalized["category"],
+            action=normalized["action"],
+            outcome=normalized["outcome"],
+            identity_id=device.primary_identity_id if device else None,
+            device_id=device.id if device else None,
+            hostname=device.hostname if device else None,
+            src_ip=normalized["src_ip"],
+            dst_ip=normalized["dst_ip"],
+            severity="low",
+            attributes=attributes,
+            event_time=normalized["event_time"],
+        )
+        normalized_events.append(normalized_event)
+        persisted += 1
+
+    return {"fetched": len(lines), "persisted": persisted, "skipped": skipped, "normalized_events": normalized_events}
+
 def sync_ad_inventory():
     response = requests.get(f"{SIMULATOR_URL}/sim/ad/inventory", timeout=10)
     response.raise_for_status()
@@ -139,6 +268,10 @@ def sync_ad_inventory():
     for identity in data["identities"]:
         upsert_identity(identity["external_id"], identity["username"], identity["display_name"])
     for device in data["devices"]:
-        upsert_device(device["external_id"], device["hostname"], device["device_type"])
+        primary_identity_id = device.get("primary_identity_id")
+        identity = get_identity_by_external_id(primary_identity_id) if primary_identity_id else None
+        upsert_device(device["external_id"], device["hostname"], device["device_type"], mac_address=device.get("mac_address"), primary_identity_id=identity.id if identity else None)
+    for lease in data.get("leases", []):
+        upsert_dhcp_lease(lease["mac"], lease["ip"], datetime.fromisoformat(lease["leased_at"]), datetime.fromisoformat(lease["expires_at"]))
 
     return {"identities": len(data["identities"]), "devices": len(data["devices"])}

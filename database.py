@@ -1,5 +1,5 @@
 from sqlmodel import create_engine
-from models import User, Source, Indicator, Observation, SecurityEvent, Match, Alert, Relationship, AuditLog, Identity, Device, NormalizedEvent, ConnectorState, Rule, Finding, Incident, IncidentFinding, RuleDeployment
+from models import User, Source, Indicator, Observation, SecurityEvent, Match, Alert, Relationship, AuditLog, Identity, Device, NormalizedEvent, ConnectorState, Rule, Finding, Incident, IncidentFinding, RuleDeployment, DHCPLease
 from sqlmodel import Session, select
 from sqlalchemy import func, nullslast
 from config import DATABASE_URL
@@ -360,23 +360,56 @@ def upsert_identity(external_id: str, username: str, display_name: str):
         session.refresh(identity)
         return identity
 
-def upsert_device(external_id: str, hostname: str, device_type: str):
+def upsert_device(external_id: str, hostname: str, device_type: str, mac_address: str | None = None, primary_identity_id: int | None = None):
     with Session(engine) as session:
         statement = select(Device).where(Device.external_id == external_id)
         device = session.exec(statement).first()
         if device:
             device.hostname = hostname
             device.device_type = device_type
+            device.mac_address = mac_address
+            device.primary_identity_id = primary_identity_id
             session.add(device)
             session.commit()
             session.refresh(device)
             return device
 
-        device = Device(external_id=external_id, hostname=hostname, device_type=device_type)
+        device = Device(external_id=external_id, hostname=hostname, device_type=device_type, mac_address=mac_address, primary_identity_id=primary_identity_id)
         session.add(device)
         session.commit()
         session.refresh(device)
         return device
+
+def upsert_dhcp_lease(mac: str, ip: str, leased_at, expires_at):
+    with Session(engine) as session:
+        statement = select(DHCPLease).where(DHCPLease.mac == mac, DHCPLease.ip == ip)
+        lease = session.exec(statement).first()
+        if lease:
+            lease.leased_at = leased_at
+            lease.expires_at = expires_at
+            session.add(lease)
+            session.commit()
+            session.refresh(lease)
+            return lease
+
+        lease = DHCPLease(mac=mac, ip=ip, leased_at=leased_at, expires_at=expires_at)
+        session.add(lease)
+        session.commit()
+        session.refresh(lease)
+        return lease
+
+def get_device_by_mac(mac_address: str):
+    with Session(engine) as session:
+        statement = select(Device).where(Device.mac_address == mac_address)
+        return session.exec(statement).first()
+
+def get_device_by_ip_at_time(ip: str, at_time):
+    with Session(engine) as session:
+        statement = select(DHCPLease).where(DHCPLease.ip == ip, DHCPLease.leased_at <= at_time, DHCPLease.expires_at >= at_time)
+        lease = session.exec(statement).first()
+        if not lease:
+            return None
+        return get_device_by_mac(lease.mac)
 
 def get_or_create_connector_state(source: str):
     with Session(engine) as session:
@@ -432,6 +465,16 @@ def insert_normalized_event(raw_event_id: int, source: str, category: str, actio
 def get_identity_by_username(username: str):
     with Session(engine) as session:
         statement = select(Identity).where(Identity.username == username)
+        return session.exec(statement).first()
+
+def is_known_malicious_ip(ip: str) -> bool:
+    with Session(engine) as session:
+        statement = select(Indicator.id).where(Indicator.type.in_(("ipv4", "ipv6")), Indicator.canonical_value == ip)
+        return session.exec(statement).first() is not None
+
+def get_identity_by_external_id(external_id: str):
+    with Session(engine) as session:
+        statement = select(Identity).where(Identity.external_id == external_id)
         return session.exec(statement).first()
 
 def get_or_create_rule_deployment(rule_id: str, source: str, technology: str):
@@ -632,6 +675,31 @@ def list_unlinked_findings():
         linked_ids = select(IncidentFinding.finding_id)
         statement = select(Finding).where(Finding.id.not_in(linked_ids)).order_by(Finding.occurred_at.desc())
         return session.exec(statement).all()
+
+def get_normalized_event_detail(event_id: int):
+    with Session(engine) as session:
+        event = session.get(NormalizedEvent, event_id)
+        if not event:
+            return None
+        raw = session.get(SecurityEvent, event.raw_event_id)
+        finding_id = next((f.id for f in session.exec(select(Finding)).all() if event.id in f.evidence_event_ids), None)
+        return {
+            "id": event.id,
+            "source": event.source,
+            "category": event.category,
+            "action": event.action,
+            "outcome": event.outcome,
+            "identity_id": event.identity_id,
+            "device_id": event.device_id,
+            "hostname": event.hostname,
+            "src_ip": event.src_ip,
+            "dst_ip": event.dst_ip,
+            "severity": "high" if finding_id else (event.severity or "low"),
+            "finding_id": finding_id,
+            "event_time": event.event_time,
+            "attributes": event.attributes,
+            "raw": {"source": raw.source, "event_type": raw.event_type, "payload": raw.payload},
+        }
 
 def list_normalized_events(severity: str | None = None, outcome: str | None = None, identity_id: int | None = None, limit: int = 50, offset: int = 0):
     with Session(engine) as session:

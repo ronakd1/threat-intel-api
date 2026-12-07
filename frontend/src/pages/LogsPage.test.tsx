@@ -78,4 +78,34 @@ describe("LogsPage", () => {
 
     expect(screen.getByText(/^previous$/i)).toBeDisabled()
   })
+
+  it("expands a row into the event detail with the raw syslog line shown verbatim", async () => {
+    const line = "<134>1 1767268804.223456789 mx-edge firewall src=10.10.30.8 dst=8.8.8.8 mac=AA:BB:CC:DD:EE:08 protocol=udp sport=61001 dport=53 pattern: deny all"
+    vi.spyOn(eventsApi, "listEvents").mockResolvedValue([{ ...sampleEvents[1], id: 7, source: "meraki", category: "network_connection", action: "connection", outcome: "denied" }])
+    const getEvent = vi.spyOn(eventsApi, "getEvent").mockResolvedValue({
+      ...sampleEvents[1], id: 7, source: "meraki", category: "network_connection", action: "connection", outcome: "denied",
+      attributes: { dport: 53, dst_internal: false },
+      raw: { source: "meraki", event_type: "firewall", payload: { syslog: line } },
+    })
+    renderPage()
+
+    fireEvent.click(await screen.findByText("denied"))
+
+    expect(await screen.findByText("Raw log")).toBeInTheDocument()
+    expect(getEvent).toHaveBeenCalledWith(7)
+    expect(screen.getByTestId("raw-log").textContent).toBe(line)
+    expect(screen.getByText("dport")).toBeInTheDocument()
+    expect(screen.getByText("dst_internal")).toBeInTheDocument()
+  })
+
+  it("pretty-prints a JSON raw payload", async () => {
+    const payload = { eventType: "IDS Alert", blocked: true }
+    vi.spyOn(eventsApi, "listEvents").mockResolvedValue([sampleEvents[0]])
+    vi.spyOn(eventsApi, "getEvent").mockResolvedValue({ ...sampleEvents[0], attributes: {}, raw: { source: "meraki", event_type: "ids_alert", payload } })
+    renderPage()
+
+    fireEvent.click(await screen.findByText("failure"))
+
+    await waitFor(() => expect(screen.getByTestId("raw-log").textContent).toBe(JSON.stringify(payload, null, 2)))
+  })
 })
