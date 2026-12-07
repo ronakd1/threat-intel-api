@@ -68,3 +68,56 @@ def test_get_events_respects_limit_and_offset(clean_db):
 
     assert r.status_code == 200
     assert len(r.json()) == 2
+
+def _make_raw_and_normalized(payload: dict, event_type: str, source: str = "meraki"):
+    event_time = datetime(2026, 1, 3, tzinfo=timezone.utc)
+    with Session(engine) as session:
+        raw = SecurityEvent(source=source, external_event_id=f"detail-{event_type}", occurred_at=event_time, event_type=event_type, hostname="ws-005", payload=payload)
+        session.add(raw)
+        session.commit()
+        session.refresh(raw)
+        normalized = NormalizedEvent(raw_event_id=raw.id, source=source, category="network_connection", action="connection", outcome="denied",
+                                     hostname="ws-005", src_ip="10.10.30.8", dst_ip="8.8.8.8", severity="low",
+                                     attributes={"dport": 53, "dst_internal": False}, event_time=event_time)
+        session.add(normalized)
+        session.commit()
+        session.refresh(normalized)
+        return normalized
+
+def test_get_event_detail_returns_normalized_fields_attributes_and_raw_log(clean_db):
+    line = "<134>1 1767268804.223456789 mx-edge firewall src=10.10.30.8 dst=8.8.8.8 mac=AA:BB:CC:DD:EE:08 protocol=udp sport=61001 dport=53 pattern: deny all"
+    event = _make_raw_and_normalized({"syslog": line}, "firewall")
+    headers = register_and_login("events_detail1")
+
+    r = client.get(f"/events/{event.id}", headers=headers)
+
+    assert r.status_code == 200
+    body = r.json()
+    assert (body["id"], body["hostname"], body["outcome"], body["dst_ip"]) == (event.id, "ws-005", "denied", "8.8.8.8")
+    assert body["attributes"] == {"dport": 53, "dst_internal": False}
+    assert body["raw"] == {"source": "meraki", "event_type": "firewall", "payload": {"syslog": line}}
+
+def test_get_event_detail_returns_json_payload_verbatim(clean_db):
+    payload = {"eventType": "IDS Alert", "srcIp": "1.2.3.4:34195", "blocked": True}
+    event = _make_raw_and_normalized(payload, "ids_alert")
+    headers = register_and_login("events_detail2")
+
+    assert client.get(f"/events/{event.id}", headers=headers).json()["raw"]["payload"] == payload
+
+def test_get_event_detail_404s_for_unknown_event(clean_db):
+    headers = register_and_login("events_detail3")
+    r = client.get("/events/999999", headers=headers)
+    assert r.status_code == 404
+    assert r.json()["detail"] == "event not found"
+
+def test_get_event_detail_requires_analyst(clean_db):
+    from sqlmodel import select
+    from models import User
+    event = _make_raw_and_normalized({"syslog": "x"}, "firewall")
+    headers = register_and_login("events_viewer1")
+    with Session(engine) as session:
+        user = session.exec(select(User).where(User.username == "events_viewer1")).first()
+        user.role = "viewer"
+        session.add(user)
+        session.commit()
+    assert client.get(f"/events/{event.id}", headers=headers).status_code == 403

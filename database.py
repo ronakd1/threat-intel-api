@@ -676,6 +676,31 @@ def list_unlinked_findings():
         statement = select(Finding).where(Finding.id.not_in(linked_ids)).order_by(Finding.occurred_at.desc())
         return session.exec(statement).all()
 
+def get_normalized_event_detail(event_id: int):
+    with Session(engine) as session:
+        event = session.get(NormalizedEvent, event_id)
+        if not event:
+            return None
+        raw = session.get(SecurityEvent, event.raw_event_id)
+        finding_id = next((f.id for f in session.exec(select(Finding)).all() if event.id in f.evidence_event_ids), None)
+        return {
+            "id": event.id,
+            "source": event.source,
+            "category": event.category,
+            "action": event.action,
+            "outcome": event.outcome,
+            "identity_id": event.identity_id,
+            "device_id": event.device_id,
+            "hostname": event.hostname,
+            "src_ip": event.src_ip,
+            "dst_ip": event.dst_ip,
+            "severity": "high" if finding_id else (event.severity or "low"),
+            "finding_id": finding_id,
+            "event_time": event.event_time,
+            "attributes": event.attributes,
+            "raw": {"source": raw.source, "event_type": raw.event_type, "payload": raw.payload},
+        }
+
 def list_normalized_events(severity: str | None = None, outcome: str | None = None, identity_id: int | None = None, limit: int = 50, offset: int = 0):
     with Session(engine) as session:
         finding_id_by_event_id = {}

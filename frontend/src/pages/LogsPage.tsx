@@ -1,7 +1,7 @@
 import { useState } from "react"
 import { Link } from "react-router-dom"
 import { useQuery } from "@tanstack/react-query"
-import { listEvents } from "../api/events"
+import { listEvents, getEvent, type EventOut, type RawEventOut } from "../api/events"
 
 const SEVERITY_CLASS: Record<string, string> = {
   low: "text-gray-500",
@@ -10,6 +10,65 @@ const SEVERITY_CLASS: Record<string, string> = {
 }
 
 const PAGE_SIZE = 50
+
+// syslog stays the exact line the device sent; JSON payloads are pretty-printed
+function rawLogText(raw: RawEventOut) {
+  return typeof raw.payload.syslog === "string" ? raw.payload.syslog : JSON.stringify(raw.payload, null, 2)
+}
+
+function EventRow({ event }: { event: EventOut }) {
+  const [expanded, setExpanded] = useState(false)
+  const { data: detail, error } = useQuery({
+    queryKey: ["event", event.id],
+    queryFn: () => getEvent(event.id),
+    enabled: expanded,
+  })
+
+  return (
+    <>
+      <tr className="border-b dark:border-slate-800 cursor-pointer" onClick={() => setExpanded((v) => !v)}>
+        <td className="px-2 py-1">{event.event_time}</td>
+        <td className="px-2 py-1">{event.hostname ?? event.identity_id ?? "-"}</td>
+        <td className="px-2 py-1">{event.outcome}</td>
+        <td className={`px-2 py-1 ${SEVERITY_CLASS[event.severity] ?? ""}`}>{event.severity}</td>
+        <td className="px-2 py-1">
+          {event.finding_id && <Link to="/alerts" onClick={(e) => e.stopPropagation()}>Open in Investigate</Link>}
+        </td>
+      </tr>
+      {expanded && (
+        <tr className="border-b dark:border-slate-800">
+          <td colSpan={5} className="px-4 py-3 bg-gray-50 dark:bg-slate-900 text-xs">
+            {error && <p className="text-red-600">{error instanceof Error ? error.message : "failed to load event"}</p>}
+            {detail && (
+              <div className="space-y-3">
+                <div className="flex flex-wrap gap-x-6 gap-y-1">
+                  <span><span className="text-gray-500">Source</span> {detail.source} · {detail.raw.event_type}</span>
+                  <span><span className="text-gray-500">Category</span> {detail.category} / {detail.action}</span>
+                  <span><span className="text-gray-500">Host</span> {detail.hostname ?? "-"}</span>
+                  <span><span className="text-gray-500">Flow</span> {detail.src_ip ?? "-"} → {detail.dst_ip ?? "-"}</span>
+                </div>
+                {Object.keys(detail.attributes).length > 0 && (
+                  <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-0.5">
+                    {Object.entries(detail.attributes).map(([key, value]) => (
+                      <div key={key} className="contents">
+                        <dt className="text-gray-500 font-mono">{key}</dt>
+                        <dd className="font-mono break-all">{typeof value === "string" ? value : JSON.stringify(value)}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                )}
+                <div>
+                  <div className="text-gray-500 mb-1">Raw log</div>
+                  <pre data-testid="raw-log" className="font-mono text-[11px] whitespace-pre overflow-x-auto bg-white dark:bg-slate-950 border dark:border-slate-700 rounded p-2">{rawLogText(detail.raw)}</pre>
+                </div>
+              </div>
+            )}
+          </td>
+        </tr>
+      )}
+    </>
+  )
+}
 
 export function LogsPage() {
   const [severity, setSeverity] = useState("")
@@ -58,15 +117,7 @@ export function LogsPage() {
           </thead>
           <tbody>
             {data.map((event) => (
-              <tr key={event.id} className="border-b dark:border-slate-800">
-                <td className="px-2 py-1">{event.event_time}</td>
-                <td className="px-2 py-1">{event.hostname ?? event.identity_id ?? "-"}</td>
-                <td className="px-2 py-1">{event.outcome}</td>
-                <td className={`px-2 py-1 ${SEVERITY_CLASS[event.severity] ?? ""}`}>{event.severity}</td>
-                <td className="px-2 py-1">
-                  {event.finding_id && <Link to="/alerts">Open in Investigate</Link>}
-                </td>
-              </tr>
+              <EventRow key={event.id} event={event} />
             ))}
           </tbody>
         </table>
