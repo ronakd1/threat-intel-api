@@ -94,7 +94,7 @@ def test_meraki_syslog_rule_batch_has_valid_shape():
         assert rule["logsource"]["category"] in ("network_connection", "web_request")
         assert rule["mitre_tactics"] and rule["risk_scenario"]
         if rule["condition"]["kind"] != "match":
-            assert rule["condition"]["group_by"] == "hostname"
+            assert rule["condition"]["group_by"] == "src_ip"
 
 def test_seed_rules_deploys_meraki_syslog_rules_with_meraki_technology(clean_db):
     seed_rules()

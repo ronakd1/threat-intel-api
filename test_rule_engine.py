@@ -873,9 +873,10 @@ def _host(n):
     upsert_device(f"device-9{n:02d}", f"ws-9{n:02d}", "workstation", mac_address=f"de:ad:00:00:02:{n:02x}")
     return f"10.10.20.{100 + n}", f"DE:AD:00:00:02:{n:02X}", f"ws-9{n:02d}"
 
-def _assert_threshold(findings, rule_id, hostname, evidence):
+def _assert_threshold(findings, rule_id, src_ip, evidence, hostname=None):
     fired = [f for f in findings if f.rule_id == rule_id]
-    assert len(fired) == 1 and fired[0].hostname == hostname and len(fired[0].evidence_event_ids) == evidence
+    assert len(fired) == 1 and fired[0].src_ip == src_ip and len(fired[0].evidence_event_ids) == evidence
+    assert fired[0].hostname == hostname
     assert {f.rule_id for f in findings} == {rule_id}
 
 def test_meraki_016_denied_burst_threshold(clean_db):
@@ -886,7 +887,7 @@ def test_meraki_016_denied_burst_threshold(clean_db):
     below = [_fw_line(SYSLOG_BASE + timedelta(seconds=30 * i), src_a, mac_a, f"185.107.56.{i}", 6881, allowed=False) for i in range(7)]
     assert _syslog_findings(below) == []
     burst = [_fw_line(SYSLOG_BASE + timedelta(hours=1, seconds=30 * i), src_b, mac_b, f"185.107.56.{i}", 6881, allowed=False) for i in range(10)]
-    _assert_threshold(_syslog_findings(burst), "MERAKI-016", host_b, 8)
+    _assert_threshold(_syslog_findings(burst), "MERAKI-016", src_b, 8, hostname=host_b)
 
 def test_meraki_017_lateral_scan_threshold(clean_db):
     from rules_seed import seed_rules
@@ -897,7 +898,7 @@ def test_meraki_017_lateral_scan_threshold(clean_db):
     below = [_fw_line(SYSLOG_BASE + timedelta(seconds=10 * i), src_a, mac_a, f"10.10.10.{11 + i}", ports[i % 4]) for i in range(9)]
     assert _syslog_findings(below) == []
     scan = [_fw_line(SYSLOG_BASE + timedelta(hours=1, seconds=10 * i), src_b, mac_b, f"10.10.20.{11 + i}", ports[i % 4]) for i in range(12)]
-    _assert_threshold(_syslog_findings(scan), "MERAKI-017", host_b, 10)
+    _assert_threshold(_syslog_findings(scan), "MERAKI-017", src_b, 10, hostname=host_b)
 
 def test_meraki_025_beaconing_threshold(clean_db):
     from rules_seed import seed_rules
@@ -907,4 +908,27 @@ def test_meraki_025_beaconing_threshold(clean_db):
     below = [_url_line(SYSLOG_BASE + timedelta(seconds=90 * i), src_a, mac_a, "https://update-check.duckdns.org/gate.php") for i in range(5)]
     assert _syslog_findings(below) == []
     beacon = [_url_line(SYSLOG_BASE + timedelta(hours=1, seconds=90 * i), src_b, mac_b, "https://update-check.duckdns.org/gate.php") for i in range(8)]
-    _assert_threshold(_syslog_findings(beacon), "MERAKI-025", host_b, 6)
+    _assert_threshold(_syslog_findings(beacon), "MERAKI-025", src_b, 6, hostname=host_b)
+
+# BYOD / guest devices aren't in inventory - no hostname, but the count rules must still fire on their IP
+def test_meraki_syslog_count_rules_fire_for_devices_not_in_inventory(clean_db):
+    from rules_seed import seed_rules
+    seed_rules()
+    unknown_mac = "02:11:22:33:44:55"
+    burst = [_fw_line(SYSLOG_BASE + timedelta(seconds=30 * i), "10.10.30.201", unknown_mac, f"185.107.56.{i}", 6881, allowed=False) for i in range(8)]
+    _assert_threshold(_syslog_findings(burst), "MERAKI-016", "10.10.30.201", 8)
+    ports = [445, 139, 3389, 22]
+    scan = [_fw_line(SYSLOG_BASE + timedelta(hours=1, seconds=10 * i), "10.10.30.202", unknown_mac, f"10.10.20.{11 + i}", ports[i % 4]) for i in range(10)]
+    _assert_threshold(_syslog_findings(scan), "MERAKI-017", "10.10.30.202", 10)
+    beacon = [_url_line(SYSLOG_BASE + timedelta(hours=2, seconds=90 * i), "10.10.30.203", unknown_mac, "https://update-check.duckdns.org/gate.php") for i in range(6)]
+    _assert_threshold(_syslog_findings(beacon), "MERAKI-025", "10.10.30.203", 6)
+
+# a DHCP-reassigned IP inside one window could be two machines - name neither rather than the wrong one
+def test_count_rule_leaves_hostname_empty_when_window_spans_two_hosts(clean_db):
+    from rules_seed import seed_rules
+    seed_rules()
+    _, mac_a, _ = _host(7)
+    _, mac_b, _ = _host(8)
+    shared_ip = "10.10.30.210"
+    burst = [_fw_line(SYSLOG_BASE + timedelta(seconds=30 * i), shared_ip, mac_a if i < 4 else mac_b, f"185.107.56.{i}", 6881, allowed=False) for i in range(8)]
+    _assert_threshold(_syslog_findings(burst), "MERAKI-016", shared_ip, 8)

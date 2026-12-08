@@ -401,8 +401,9 @@ def test_meraki_syslog_replay(clean_db):
 
     # 2000 benign lines of DNS/web/NTP/filtered-site traffic stay clean; each injector trips exactly its rule
     found, incidents, _ = _findings_by_rule({"MERAKI-016", "MERAKI-017", "MERAKI-022", "MERAKI-025"})
-    assert len({f.hostname for f in found.values()}) == 4
-    assert all(f.hostname for f in found.values())
+    assert len({f.src_ip for f in found.values()}) == 4
+    assert all(f.src_ip for f in found.values())
+    assert len({f.hostname for f in found.values()}) == 4 and all(f.hostname for f in found.values())
     assert incidents == []
 
 def _defender_process_event(device: dict, identity: dict, time, file_name: str, folder_path: str, command_line: str, report_id: int) -> dict:

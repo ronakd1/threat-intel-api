@@ -10,7 +10,7 @@ This repo is building a full-stack **security platform** with two tracks:
 
 Aggregates public threat feeds (ThreatFox, URLhaus, AbuseIPDB blacklist, MalwareBazaar, Spamhaus) into deduplicated, scored indicators with source provenance. Exposes this through an **Intelligence** tab in the frontend with two parts:
 
-- **News sub-tab**: calls the Claude API for recent cybersecurity events/news, filtered to the platform's configured industry. Right side of the page = general recent feed; center = the subset ranked most severe *for that industry*. Not yet built.
+- **News sub-tab**: calls the Claude API for recent cybersecurity events/news, filtered to the platform's configured industry. Right side of the page = general recent feed; center = the subset ranked most severe *for that industry*. The Claude API news feed is not built yet: `IntelligencePage` has the News tab, but it currently shows indicator-derived findings (top-risk and newly seen indicators, plus an IOC search) instead.
 - **Indicators sub-tab**: search by IP / URL / domain / hash across the five feeds above, surfacing context like "known honeypot" or "part of a previous compromise." Backed by `IndicatorsPage` / `IndicatorDetailPage` — in progress.
 
 ### Track 2 — SOC / SIEM platform (the newer pivot, same repo)
@@ -28,7 +28,7 @@ Plus 3 cross-source `sequence` rules (`XSRC-*`) that create incidents spanning s
 
 Each integration's telemetry must be shaped byte-for-byte like the real vendor format, not abstracted — check field shapes against the vendor's official docs/samples before building on them (e.g. Meraki IDS `srcIp` is `ip:port`, `priority` is a string, File Scanned `disposition` is capitalized `Malicious`).
 
-**Simulator inventory** (`simulator/inventory.py`): deterministic from a seed — 40 devices (25 workstations on staff/student VLANs `10.10.20.x`/`10.10.30.x`, 2 servers + DC on `10.10.10.x`, 12 Meraki network devices: `mx-edge` MX250, `ms-*` switches, `mr-ap-*` APs), identities, and DHCP leases. Internal DNS is `10.10.10.53`. Each injector in a simulator uses a distinct host so per-host rule windows never overlap in replays. Hostnames are canonicalized to lowercase short form (no domain) by `_canonical_hostname` in all normalizers so findings line up across sources. Meraki events resolve to a device by MAC first, then DHCP lease on `src_ip`.
+**Simulator inventory** (`simulator/inventory.py`): deterministic from a seed — 40 devices (25 workstations on staff/student VLANs `10.10.20.x`/`10.10.30.x`, 2 servers + DC on `10.10.10.x`, 12 Meraki network devices: `mx-edge` MX250, `ms-*` switches, `mr-ap-*` APs), identities, and DHCP leases. Internal DNS is `10.10.10.53`. Each injector in a simulator uses a distinct host so per-host rule windows never overlap in replays. Hostnames are canonicalized to lowercase short form (no domain) by `_canonical_hostname` in all normalizers so findings line up across sources. Meraki events resolve to a device by MAC first; an unknown or missing MAC (TLS alerts carry none) falls back to the DHCP lease on `client_ip`, or `src_ip` if that is empty. BYOD/guest devices never resolve to a hostname, so the Meraki syslog `count_threshold` rules group by `src_ip`; when every event in a fired window shares one hostname, the rule engine still stamps that hostname on the finding.
 
 **Information architecture** for the SOC side, matching standard SIEM analyst workflow — build toward this, not toward a raw-log viewer:
 - **Events** — individual normalized activity records (`NormalizedEvent`), paginated, most-recent-first, "next page" fetches more from the DB.
@@ -38,9 +38,9 @@ Each integration's telemetry must be shaped byte-for-byte like the real vendor f
 
 Still open on incidents: no rule yet ties one identity across all three sources (AD + Defender + Meraki); existing `XSRC-*` rules each link two.
 
-**Homepage overview** (partly built — connector status cards and a live enabled-rule count exist; per-tool enable/disable toggles and the coverage map do not): platform-wide status — which connectors/tools are running, last output received per tool, enable/disable toggles per tool, and a geographic map of **threat-intel feed coverage density** (how well the five IOC feeds cover a region — e.g. dark green for well-covered like the U.S., lighter toward gray for sparser coverage like the UK). This is feed coverage, not attack-origin heatmapping.
+**Homepage overview** (partly built — only the enabled-rule count is live. The connector cards, their "last output" text and their toggles are hardcoded in `HomePage.tsx`'s `CONNECTORS` list, and the toggles only display state. `CoverageMap` draws a static, illustrative dot map from `frontend/src/lib/coverageMapData.ts`, not computed from feed data). The target is platform-wide status — which connectors/tools are running, last output received per tool, enable/disable toggles per tool, and a geographic map of **threat-intel feed coverage density** (how well the five IOC feeds cover a region — e.g. dark green for well-covered like the U.S., lighter toward gray for sparser coverage like the UK). This is feed coverage, not attack-origin heatmapping.
 
-**Correctness bar when scaling rules**: realistic benign noise must stay clean *and* every rule must still fire on the cases it's meant to catch — don't let rule count growth silently create false positives or false negatives. Verify with the `test_soc_e2e.py` pattern: seed a large realistic benign stream, inject a known scenario, run the full rule batch, assert both that the known scenario fires and that nothing else does. A past full-branch review of the AD-only slice caught exactly this bug class (cross-category false matches, NULL-group conflation, a count-threshold rule re-firing) via this kind of large seeded replay, not unit tests or code review alone — The pattern is in place for every source: `test_soc_e2e.py` has AD, Defender, Meraki security-event, Meraki syslog, and Defender→Meraki cross-source replays, each asserting the exact set of rule IDs that fire. Any new rule needs a scenario in the matching replay, and `count_threshold` rules also need a one-below-threshold test and a no-re-fire test.
+**Correctness bar when scaling rules**: realistic benign noise must stay clean *and* every rule must still fire on the cases it's meant to catch — don't let rule count growth silently create false positives or false negatives. Verify with the `test_soc_e2e.py` pattern: seed a large realistic benign stream, inject a known scenario, run the full rule batch, assert both that the known scenario fires and that nothing else does. A past full-branch review of the AD-only slice caught exactly this bug class (cross-category false matches, NULL-group conflation, a count-threshold rule re-firing) via this kind of large seeded replay, not unit tests or code review alone — The pattern is in place for every source: `test_soc_e2e.py` has AD, Defender, Meraki security-event, Meraki syslog, AD→Meraki cross-source, and Defender→Meraki cross-source replays, each asserting the exact set of rule IDs that fire. Any new rule needs a scenario in the matching replay, and `count_threshold` rules also need a one-below-threshold test and a no-re-fire test.
 
 **Vendor fields are available to rules.** Every normalizer writes its per-event-type vendor fields into `NormalizedEvent.attributes` (JSONB), and `rule_engine` selections read a real column first, then fall back to `attributes`. Selection values can be a plain value (equality), a list (in), or `{"contains": ...}`. A rule only sees events whose `category` equals its `logsource.category`. A `None` group-by value means the rule doesn't fire. The remaining ~38 rules toward 100 can key directly off vendor fields.
 
@@ -66,12 +66,12 @@ alembic upgrade head        # apply migrations
 alembic revision --autogenerate -m "description"
 ```
 
-Required env vars (`.env`, not committed): `JWT_SECRET_KEY` (app raises at import time if missing), `CLIENT_API_KEY`, `ABUSEIPDB_API_KEY`, `THREATFOX_API_KEY`. `DATABASE_URL` and `REDIS_URL` default to the local compose values if unset.
+Required env vars (`.env`, not committed): `JWT_SECRET_KEY` (app raises at import time if missing), `CLIENT_API_KEY`, `ABUSEIPDB_API_KEY`, `THREATFOX_API_KEY`. `DATABASE_URL` and `REDIS_URL` default to the local compose values if unset; `URLHAUS_API_KEY` defaults to `THREATFOX_API_KEY`, and `SIMULATOR_URL`/`MERAKI_ORG_ID`/the `*_REFRESH_MINUTES` intervals all have defaults in `config.py`.
 
 Tests hit a real Postgres database (no mocking the DB — see `conftest.py`'s `clean_db` fixture, which truncates all tables): make sure `docker compose up -d postgres` and `alembic upgrade head` have run first.
 
 ```bash
-pytest                          # full suite
+pytest                          # full suite (~400 tests, ~10 min, mostly the e2e replays)
 pytest test_rule_engine.py      # one file
 pytest test_rule_engine.py -k test_count_threshold_rule_does_not_refire  # one test
 ```
@@ -85,22 +85,22 @@ npm run dev       # vite dev server, http://localhost:5173
 npm run build      # tsc -b && vite build
 npm run lint       # oxlint
 npx vitest          # tests (jsdom + testing-library)
-npx vitest run frontend/src/pages/DetectPage.test.tsx   # one file
+npx vitest run src/pages/DetectPage.test.tsx   # one file (run from frontend/)
 ```
 
 ## Architecture
 
-**Backend is a flat-module monolith** — `main.py`, `database.py`, `models.py`, `connectors.py`, `normalization.py`, `rule_engine.py`, `scoring.py`, `auth.py`, `config.py`, `tasks.py`, `celery_app.py` at the repo root, not a nested package. `database.py` holds all repository/query functions; `main.py` holds all FastAPI routes; there's no services/repositories layering. Follow this flat structure for new backend code rather than introducing package boundaries.
+**Backend is a flat-module monolith** — `main.py`, `database.py`, `models.py`, `connectors.py`, `normalization.py`, `rule_engine.py`, `scoring.py`, `auth.py`, `config.py`, `tasks.py`, `celery_app.py`, `sysmon_adapter.py` at the repo root, not a nested package. `database.py` holds all repository/query functions; `main.py` holds all FastAPI routes; there's no services/repositories layering. Follow this flat structure for new backend code rather than introducing package boundaries.
 
-**TIP data flow**: feed connector (in `main.py`, e.g. `fetch_threatfox_iocs`/`ingest_threatfox_iocs`) → `normalization.py` → `database.py` upserts `Indicator`/`Observation` → `scoring.py` computes risk → exposed via `/indicators*` routes. Celery Beat (`celery_app.py` `beat_schedule`) polls each feed on its own interval (`tasks.py`).
+**TIP data flow**: feed connector (in `main.py`, e.g. `fetch_threatfox_iocs`/`ingest_threatfox_iocs`) → `normalization.py` → `database.py` upserts `Indicator`/`Observation` → `scoring.py` computes risk → exposed via `/indicators*` routes. Celery Beat (`celery_app.py` `beat_schedule`) polls each feed on its own interval (`tasks.py`). Beat also runs `tasks.run_sysmon_adapter`, which reads the local Linux Sysmon journal via `journalctl` (cursor in `.sysmon_cursor`) and POSTs network-connection events to the main API's `/events`. It is separate from the simulated SOC pipeline.
 
 **SOC data flow**: `simulator/` (a separate FastAPI app, run standalone on port 8001) generates deterministic synthetic telemetry (`simulator/inventory.py` builds identities/devices/DHCP leases from a seed; `ad_events.py`, `defender_events.py`, `meraki_events.py`, `meraki_syslog.py` each generate a benign stream + `inject_*_scenario` functions) → `connectors.py` (`ADConnector`, `DefenderConnector`, `MerakiConnector`, `MerakiSyslogConnector`, each polled by a `tasks.poll_*` celery-beat task with its cursor in `ConnectorState`) fetches and calls the matching `normalize_*` in `normalization.py` → `database.insert_normalized_event` → `rule_engine.evaluate_rules_for_event` runs every enabled `Rule` against the event → matching rules call `database.insert_finding`, and a `sequence`-kind rule additionally calls `create_or_update_incident` to group findings. Rules are DB rows (`rules_seed.py` seeds 62 of them via `seed_rules`, each with a `RuleDeployment` per source), not Python — each has `selections` (field-match criteria) and a `condition` dict with one of 4 kinds: `match` (single event), `count_threshold` (N matching events in a window, won't re-fire on an already-covered window), `sequence` (this rule's pattern following an earlier rule's finding — the mechanism that creates incidents), `duration` (time elapsed between a start and end event pair exceeds a threshold).
 
-**Data model** (`models.py`, SQLModel): TIP side is `Source`/`Indicator`/`Observation`/`SecurityEvent`/`Match`/`Alert`/`Relationship`; SOC side is `Identity`/`Device`/`DHCPLease`/`NormalizedEvent`/`ConnectorState`/`Rule`/`Finding`/`Incident`/`IncidentFinding`/`RuleDeployment`. `AuditLog` is shared, append-only, and records alert status/assignment changes.
+**Data model** (`models.py`, SQLModel): TIP side is `Source`/`Indicator`/`Observation`/`SecurityEvent`/`Match`/`Alert`/`Relationship`; SOC side is `Identity`/`Device`/`DHCPLease`/`NormalizedEvent`/`ConnectorState`/`Rule`/`Finding`/`Incident`/`IncidentFinding`/`RuleDeployment`. `User` holds login accounts and roles. `AuditLog` is shared, append-only, and records alert status/assignment changes.
 
 **RBAC**: three roles, viewer < analyst < admin, enforced per-route via `require_role(minimum_role)` in `main.py` (`ROLE_RANKS` ordering). Mutating rule/rule-deployment endpoints require `admin`; most reads require `analyst`; indicator/source/stats reads allow `viewer`.
 
-**Frontend routes** (`frontend/src/App.tsx`): `/home`, `/intelligence`, `/detect`, `/alerts` (→ `InvestigatePage`), `/events` (→ `LogsPage`), `/indicators`, `/indicators/:id`, `/sources`, all behind `ProtectedRoute` + `Layout`. API calls live in `frontend/src/api/*.ts`, one file per resource.
+**Frontend routes** (`frontend/src/App.tsx`): `/home`, `/intelligence`, `/detect`, `/alerts` (→ `InvestigatePage`), `/events` (→ `LogsPage`), `/indicators`, `/indicators/:id`, `/sources`, all behind `ProtectedRoute` + `Layout`; `/login` is the only public route. API calls live in `frontend/src/api/*.ts`, one file per resource.
 
 ## Code style
 

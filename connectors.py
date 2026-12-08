@@ -165,12 +165,11 @@ def ingest_meraki_events(events: list[dict]) -> dict:
         if security_event_exists("meraki", external_event_id):
             continue
 
-        if normalized["client_mac"]:
-            device = get_device_by_mac(normalized["client_mac"])
-        elif normalized["client_ip"]:
-            device = get_device_by_ip_at_time(normalized["client_ip"], normalized["event_time"])
-        else:
-            device = None
+        # MAC first; an unknown MAC (or none, as on TLS alerts) falls back to whoever held the IP via DHCP
+        device = get_device_by_mac(normalized["client_mac"]) if normalized["client_mac"] else None
+        client_ip = normalized["client_ip"] or normalized["src_ip"]
+        if not device and client_ip:
+            device = get_device_by_ip_at_time(client_ip, normalized["event_time"])
 
         raw_event = insert_security_event(
             source="meraki",

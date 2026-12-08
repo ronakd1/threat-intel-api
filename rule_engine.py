@@ -93,6 +93,11 @@ def _evaluate_rule(rule, event: NormalizedEvent):
         if already_fired:
             return None
 
+        # name the host when the whole window is one machine; a DHCP-reused ip spanning two stays unnamed
+        hostnames = {e.hostname for e in matching_events if e.hostname}
+        if group_by != "hostname" and len(hostnames) == 1:
+            scope_kwargs["hostname"] = hostnames.pop()
+
         return insert_finding(
             rule_id=rule.rule_id,
             rule_version=rule.version,

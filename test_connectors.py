@@ -331,6 +331,15 @@ def test_ingest_meraki_events_resolves_identity_via_dhcp_lease_for_tls_decrypt_a
         normalized = session.exec(select(NormalizedEvent)).first()
     assert normalized.identity_id == identity.id
 
+def test_ingest_meraki_events_falls_back_to_dhcp_lease_when_client_mac_is_unknown(clean_db):
+    identity = upsert_identity("user-003", "amy.lee", "Amy Lee")
+    upsert_device("device-003", "ws-003", "workstation", mac_address="aa:aa:aa:aa:aa:03", primary_identity_id=identity.id)
+    upsert_dhcp_lease("aa:aa:aa:aa:aa:03", "10.10.20.15", datetime(2026, 1, 1, tzinfo=timezone.utc), datetime(2026, 2, 1, tzinfo=timezone.utc))
+    ingest_meraki_events([_ids_alert_event(client_mac="ff:ff:ff:ff:ff:01")])
+    with Session(engine) as session:
+        normalized = session.exec(select(NormalizedEvent)).first()
+    assert (normalized.hostname, normalized.identity_id) == ("ws-003", identity.id)
+
 def test_ingest_meraki_events_leaves_identity_none_when_unresolvable(clean_db):
     result = ingest_meraki_events([_ids_alert_event(client_mac="ff:ff:ff:ff:ff:ff")])
     with Session(engine) as session:

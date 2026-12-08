@@ -571,6 +571,7 @@ MERAKI_NETWORK_RULES: list[dict] = [
 
 # MX firewall/URL syslog. group_by hostname: syslog carries no user, and hostname is what
 # Defender shares. thresholds sit well clear of the benign generator (see test_soc_e2e syslog replay)
+# count rules group by src_ip, not hostname: BYOD/guest devices never resolve to a hostname but still scan and beacon
 MERAKI_SYSLOG_RULES: list[dict] = [
     {
         "rule_id": "MERAKI-016",
@@ -578,7 +579,7 @@ MERAKI_SYSLOG_RULES: list[dict] = [
         "logsource": {"category": "network_connection"},
         "selections": {"sel_denied": {"action": "connection", "outcome": "denied"}},
         # benign deny rate is ~2% spread over 27 hosts - a handful a day per host at most
-        "condition": {"kind": "count_threshold", "selection": "sel_denied", "group_by": "hostname", "window_minutes": 10, "min_count": 8},
+        "condition": {"kind": "count_threshold", "selection": "sel_denied", "group_by": "src_ip", "window_minutes": 10, "min_count": 8},
         "severity": "medium",
 
         "mitre_tactics": ["Command and Control", "Discovery"],
@@ -591,7 +592,7 @@ MERAKI_SYSLOG_RULES: list[dict] = [
         "selections": {"sel_lateral": {"action": "connection", "dst_internal": True, "dport": [445, 139, 3389, 22]}},
         # counts connections, not distinct targets - the engine has no distinct-count; benign traffic never
         # touches these ports internally
-        "condition": {"kind": "count_threshold", "selection": "sel_lateral", "group_by": "hostname", "window_minutes": 5, "min_count": 10},
+        "condition": {"kind": "count_threshold", "selection": "sel_lateral", "group_by": "src_ip", "window_minutes": 5, "min_count": 10},
         "severity": "high",
 
         "mitre_tactics": ["Discovery", "Lateral Movement"],
@@ -679,7 +680,7 @@ MERAKI_SYSLOG_RULES: list[dict] = [
         "title": "Repeated requests to a dynamic-DNS host (beaconing)",
         "logsource": {"category": "web_request"},
         "selections": {"sel_ddns": {"action": "http_request", "domain": {"contains": "duckdns.org"}}},
-        "condition": {"kind": "count_threshold", "selection": "sel_ddns", "group_by": "hostname", "window_minutes": 15, "min_count": 6},
+        "condition": {"kind": "count_threshold", "selection": "sel_ddns", "group_by": "src_ip", "window_minutes": 15, "min_count": 6},
         "severity": "medium",
 
         "mitre_tactics": ["Command and Control"],
