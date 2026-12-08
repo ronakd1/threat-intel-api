@@ -30,6 +30,7 @@ class Indicator(SQLModel, table=True):
     last_seen: datetime
     risk_score: int | None = Field(default=None)
     score_version: int | None = Field(default=None)
+    country: str | None = Field(default=None, index=True)
 
 class Observation(SQLModel, table=True):
     __tablename__ = "observations"
@@ -145,6 +146,7 @@ class ConnectorState(SQLModel, table=True):
     last_polled_at: datetime | None = Field(default=None)
     last_success_at: datetime | None = Field(default=None)
     consecutive_failures: int = Field(default=0)
+    enabled: bool = Field(default=True)
 
 class Rule(SQLModel, table=True):
     __tablename__ = "rules"
@@ -176,6 +178,9 @@ class Finding(SQLModel, table=True):
     explanation: str
     occurred_at: datetime
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    status: str = Field(default="open")
+    assigned_user_id: int | None = Field(default=None, foreign_key="user.id")
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 class Incident(SQLModel, table=True):
     __tablename__ = "incidents"

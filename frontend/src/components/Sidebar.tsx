@@ -3,6 +3,9 @@ import { useQuery } from "@tanstack/react-query"
 import { LayoutGrid, ShieldCheck, AlertTriangle, List, Globe, Layers, Plug, Settings } from "lucide-react"
 import { getMe } from "../api/auth"
 import { listIncidents } from "../api/incidents"
+import { getConfig } from "../api/config"
+import { getStats } from "../api/stats"
+import { LIVE_REFETCH_MS } from "../lib/live"
 import { useAuth } from "../auth/AuthContext"
 
 type NavItemProps = {
@@ -33,10 +36,12 @@ export function Sidebar() {
   const navigate = useNavigate()
   const location = useLocation()
   const { data } = useQuery({ queryKey: ["me"], queryFn: getMe })
-  const { data: incidents } = useQuery({ queryKey: ["incidents"], queryFn: () => listIncidents() })
+  const canSeeSecOps = data !== undefined && data.role !== "viewer"
+  const { data: config } = useQuery({ queryKey: ["config"], queryFn: getConfig, staleTime: Infinity })
+  const { data: incidents } = useQuery({ queryKey: ["incidents"], queryFn: () => listIncidents(), refetchInterval: LIVE_REFETCH_MS, enabled: canSeeSecOps })
+  const { data: stats } = useQuery({ queryKey: ["stats"], queryFn: getStats, refetchInterval: LIVE_REFETCH_MS })
 
   const openIncidents = (incidents ?? []).filter((i) => i.status !== "resolved").length
-  const canSeeSecOps = data?.role !== "viewer"
 
   function handleLogout() {
     logout()
@@ -54,8 +59,8 @@ export function Sidebar() {
       </div>
 
       <div className="bg-[#1a3830] rounded-[8px] px-3 pt-[9px] pb-2.5">
-        <div className="text-[#f0f6f3] text-[12px] font-medium">Northwood High</div>
-        <div className="text-[#a1b8af] text-[11px]">Demo environment ⌄</div>
+        <div className="text-[#f0f6f3] text-[12px] font-medium">{config?.org_name ?? " "}</div>
+        <div className="text-[#a1b8af] text-[11px]">{config ? (config.simulated ? "Simulated environment" : "Production") : " "}</div>
       </div>
 
       <div className="flex flex-col gap-[5px]">
@@ -65,7 +70,7 @@ export function Sidebar() {
         {canSeeSecOps && (
           <>
             <NavItem to="/alerts" icon={<ShieldCheck size={17} />} label="Incidents" count={openIncidents} active={path.startsWith("/alerts")} />
-            <NavItem to="/alerts" icon={<AlertTriangle size={17} />} label="Alerts" active={false} />
+            <NavItem to="/findings" icon={<AlertTriangle size={17} />} label="Alerts" count={stats?.open_findings_count ?? undefined} active={path.startsWith("/findings")} />
             <NavItem to="/events" icon={<List size={17} />} label="Events" active={path.startsWith("/events")} />
           </>
         )}
@@ -84,10 +89,12 @@ export function Sidebar() {
           Settings
         </Link>
 
-        <div className="pt-4 flex flex-col gap-1 text-[9px]">
-          <div className="text-[#85b6a0] font-semibold">SIMULATED DATA</div>
-          <div className="text-[#90a99e]">No live credentials connected.</div>
-        </div>
+        {config?.simulated && (
+          <div className="pt-4 flex flex-col gap-1 text-[9px]">
+            <div className="text-[#85b6a0] font-semibold">SIMULATED DATA</div>
+            <div className="text-[#90a99e]">No live credentials connected.</div>
+          </div>
+        )}
 
         <div className="flex items-center justify-between border-t border-[#1a3830] pt-3 text-[11px] text-[#b6c8bf]">
           <div>

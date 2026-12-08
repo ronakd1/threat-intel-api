@@ -205,3 +205,25 @@ def test_poll_meraki_syslog_ingests_and_advances_its_own_cursor(clean_db):
 def test_meraki_syslog_poll_is_scheduled():
     from celery_app import celery_app
     assert any(entry["task"] == "tasks.poll_meraki_syslog" for entry in celery_app.conf.beat_schedule.values())
+
+# beat fires every minute; a run that outlives the interval must not stack a second copy on top of itself
+# (in the soak, overlapping sysmon runs grew to 384s each, held every worker, and left all four connectors degraded)
+def test_sysmon_adapter_skips_while_a_run_is_in_flight():
+    import tasks
+    with tasks.single_flight("run_sysmon_adapter") as acquired:
+        assert acquired
+        with patch("tasks.sysmon_adapter.run", side_effect=AssertionError("ran while locked")):
+            assert tasks.run_sysmon_adapter() == {"skipped": "already running"}
+    with patch("tasks.sysmon_adapter.run", return_value={"fetched": 0}):
+        assert tasks.run_sysmon_adapter() == {"fetched": 0}
+
+def test_connector_poll_skips_while_a_poll_is_in_flight(clean_db):
+    import tasks
+    with tasks.single_flight("poll:defender"):
+        with patch("connectors.DefenderConnector.fetch", side_effect=AssertionError("fetched while locked")):
+            assert poll_defender_connector() == {"skipped": "already running"}
+
+# the soak worker (tip) and pytest (tip_test) share one redis
+def test_lock_keys_are_scoped_to_the_database():
+    import tasks
+    assert tasks._lock_key("poll:ad").endswith(":tip_test:poll:ad")

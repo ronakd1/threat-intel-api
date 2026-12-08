@@ -8,6 +8,9 @@ from config import SIMULATOR_URL, MERAKI_ORG_ID
 from database import upsert_identity, upsert_device, upsert_dhcp_lease, insert_security_event, insert_normalized_event, get_identity_by_username, get_identity_by_external_id, security_event_exists, get_device_by_mac, get_device_by_ip_at_time, is_known_malicious_ip
 from normalization import normalize_ad_event, normalize_defender_event, normalize_meraki_event, normalize_meraki_syslog_line
 
+# one page per poll; big enough that a 24h backfill drains in minutes, small enough to finish inside the 1-minute beat
+PAGE_SIZE = 500
+
 class EventBatch(TypedDict):
     events: list[dict]
     next_cursor: str | None
@@ -20,7 +23,7 @@ class ADConnector:
     source = "ad"
 
     def fetch(self, cursor: str | None) -> EventBatch:
-        params = {"cursor": cursor} if cursor else {}
+        params = {"cursor": cursor, "limit": PAGE_SIZE} if cursor else {"limit": PAGE_SIZE}
         response = requests.get(f"{SIMULATOR_URL}/sim/ad/events", params=params, timeout=10)
         response.raise_for_status()
         data = response.json()
@@ -79,7 +82,7 @@ class DefenderConnector:
     source = "defender"
 
     def fetch(self, cursor: str | None) -> EventBatch:
-        params = {"cursor": cursor} if cursor else {}
+        params = {"cursor": cursor, "limit": PAGE_SIZE} if cursor else {"limit": PAGE_SIZE}
         response = requests.get(f"{SIMULATOR_URL}/sim/defender/events", params=params, timeout=10)
         response.raise_for_status()
         data = response.json()
@@ -138,7 +141,7 @@ class MerakiConnector:
 
     # real Dashboard API paging: cursor is the startingAfter token from the Link header's rel=next
     def fetch(self, cursor: str | None) -> EventBatch:
-        params = {"perPage": 100, "startingAfter": cursor} if cursor else {"perPage": 100}
+        params = {"perPage": PAGE_SIZE, "startingAfter": cursor} if cursor else {"perPage": PAGE_SIZE}
         response = requests.get(f"{SIMULATOR_URL}/sim/meraki/api/v1/organizations/{MERAKI_ORG_ID}/appliance/security/events", params=params, timeout=10)
         response.raise_for_status()
         next_url = response.links.get("next", {}).get("url")
@@ -204,7 +207,7 @@ class MerakiSyslogConnector:
     source = "meraki"
 
     def fetch(self, cursor: str | None) -> EventBatch:
-        params = {"cursor": cursor} if cursor else {}
+        params = {"cursor": cursor, "limit": PAGE_SIZE} if cursor else {"limit": PAGE_SIZE}
         response = requests.get(f"{SIMULATOR_URL}/sim/meraki/syslog", params=params, timeout=10)
         response.raise_for_status()
         data = response.json()

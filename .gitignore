@@ -16,3 +16,6 @@ docs/
 
 launch.json
 .claude/
+
+# DB-IP geolocation CSV, fetched by fetch_geoip_data.py
+data/

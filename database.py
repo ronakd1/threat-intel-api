@@ -1,8 +1,9 @@
 from sqlmodel import create_engine
 from models import User, Source, Indicator, Observation, SecurityEvent, Match, Alert, Relationship, AuditLog, Identity, Device, NormalizedEvent, ConnectorState, Rule, Finding, Incident, IncidentFinding, RuleDeployment, DHCPLease
 from sqlmodel import Session, select
-from sqlalchemy import func, nullslast
+from sqlalchemy import func, nullslast, text
 from config import DATABASE_URL
+from geoip import country_for_indicator
 from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass
 import json
@@ -54,16 +55,40 @@ def upsert_indicator(type: str, canonical_value: str, now):
         indicator = session.exec(statement).first()
         if indicator:
             indicator.last_seen = now
+            if indicator.country is None:
+                indicator.country = country_for_indicator(type, canonical_value)
             session.add(indicator)
             session.commit()
             session.refresh(indicator)
             return indicator
 
-        indicator = Indicator(type=type, canonical_value=canonical_value, first_seen=now, last_seen=now)
+        indicator = Indicator(type=type, canonical_value=canonical_value, first_seen=now, last_seen=now, country=country_for_indicator(type, canonical_value))
         session.add(indicator)
         session.commit()
         session.refresh(indicator)
         return indicator
+
+# one-off after the geoip data first lands; new indicators get their country at upsert
+def backfill_indicator_countries() -> int:
+    filled = 0
+    with Session(engine) as session:
+        candidates = session.exec(select(Indicator).where(Indicator.country.is_(None), Indicator.type.in_(("ipv4", "ipv6", "url")))).all()
+        for indicator in candidates:
+            country = country_for_indicator(indicator.type, indicator.canonical_value)
+            if country:
+                indicator.country = country
+                session.add(indicator)
+                filled += 1
+        session.commit()
+    return filled
+
+def indicator_coverage():
+    with Session(engine) as session:
+        rows = session.exec(select(Indicator.country, func.count()).where(Indicator.country.is_not(None)).group_by(Indicator.country)).all()
+        is_ip = Indicator.type.in_(("ipv4", "ipv6"))
+        ip_indicators = session.exec(select(func.count()).select_from(Indicator).where(is_ip)).one()
+        geolocated = session.exec(select(func.count()).select_from(Indicator).where(is_ip, Indicator.country.is_not(None))).one()
+    return {"countries": dict(rows), "ip_indicators": ip_indicators, "geolocated": geolocated}
 
 def insert_observation(indicator_id: int, source_id: int, fingerprint: str, verdict: str, confidence: float | None = None, observed_at=None, expires_at=None, evidence_metadata: dict | None = None):
     with Session(engine) as session:
@@ -425,15 +450,121 @@ def get_or_create_connector_state(source: str):
         return state
 
 def update_connector_cursor(source: str, cursor: str | None):
+    get_or_create_connector_state(source)
     with Session(engine) as session:
         statement = select(ConnectorState).where(ConnectorState.source == source)
         state = session.exec(statement).first()
+        now = datetime.now(timezone.utc)
         state.cursor = cursor
-        state.last_polled_at = datetime.now(timezone.utc)
+        state.last_polled_at = now
+        state.last_success_at = now
+        state.consecutive_failures = 0
         session.add(state)
         session.commit()
         session.refresh(state)
         return state
+
+CONNECTOR_NAMES = {"ad": "Active Directory", "defender": "Windows Defender", "meraki": "Cisco Meraki · security events", "meraki_syslog": "Cisco Meraki · syslog"}
+# both Meraki streams store source="meraki"; syslog is told apart by its event types
+SYSLOG_EVENT_TYPES = ("firewall", "url")
+HEALTHY_WITHIN = timedelta(minutes=3)
+
+def record_connector_failure(source: str):
+    get_or_create_connector_state(source)
+    with Session(engine) as session:
+        state = session.exec(select(ConnectorState).where(ConnectorState.source == source)).first()
+        state.consecutive_failures += 1
+        state.last_polled_at = datetime.now(timezone.utc)
+        session.add(state)
+        session.commit()
+
+def set_connector_enabled(source: str, enabled: bool):
+    if source not in CONNECTOR_NAMES:
+        raise ValueError("connector not found")
+    get_or_create_connector_state(source)
+    with Session(engine) as session:
+        state = session.exec(select(ConnectorState).where(ConnectorState.source == source)).first()
+        state.enabled = enabled
+        session.add(state)
+        session.commit()
+        session.refresh(state)
+        return state
+
+def _last_event_at(session, source: str):
+    stored_source = "meraki" if source == "meraki_syslog" else source
+    statement = select(func.max(NormalizedEvent.event_time)).where(NormalizedEvent.source == stored_source)
+    if stored_source == "meraki":
+        is_syslog = SecurityEvent.event_type.in_(SYSLOG_EVENT_TYPES)
+        statement = statement.join(SecurityEvent, SecurityEvent.id == NormalizedEvent.raw_event_id).where(is_syslog if source == "meraki_syslog" else ~is_syslog)
+    return session.exec(statement).one()
+
+# live simulator cursors are "<epoch minute>:<index>", so how far behind now the connector reads is knowable
+def _cursor_lag_seconds(cursor: str | None, now):
+    if not cursor or ":" not in cursor:
+        return None
+    minute = cursor.split(":")[0]
+    return max(0, int(now.timestamp()) - int(minute) * 60) if minute.isdigit() else None
+
+def _connector_health(state, now) -> str:
+    if not state.enabled:
+        return "disabled"
+    if state.consecutive_failures == 0 and state.last_success_at and now - state.last_success_at <= HEALTHY_WITHIN:
+        return "healthy"
+    return "degraded"
+
+def list_connector_status(now):
+    for source in CONNECTOR_NAMES:
+        get_or_create_connector_state(source)
+    with Session(engine) as session:
+        states = {s.source: s for s in session.exec(select(ConnectorState).where(ConnectorState.source.in_(list(CONNECTOR_NAMES)))).all()}
+        statuses = []
+        for source, name in CONNECTOR_NAMES.items():
+            state = states[source]
+            statuses.append({
+                "source": source,
+                "name": name,
+                "enabled": state.enabled,
+                "last_polled_at": state.last_polled_at,
+                "last_success_at": state.last_success_at,
+                "consecutive_failures": state.consecutive_failures,
+                "last_event_at": _last_event_at(session, source),
+                "lag_seconds": _cursor_lag_seconds(state.cursor, now),
+                "health": _connector_health(state, now),
+            })
+        return statuses
+
+# hourly event counts per connector stream, oldest bucket first, zero-filled; the current hour is the last bucket
+def ingestion_buckets(hours: int, now):
+    last_hour = now.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    first_hour = last_hour - timedelta(hours=hours - 1)
+    hour = func.date_trunc("hour", func.timezone("UTC", NormalizedEvent.event_time)).label("hour")
+    is_syslog = SecurityEvent.event_type.in_(SYSLOG_EVENT_TYPES).label("is_syslog")
+    with Session(engine) as session:
+        rows = session.exec(
+            select(hour, NormalizedEvent.source, is_syslog, func.count())
+            .join(SecurityEvent, SecurityEvent.id == NormalizedEvent.raw_event_id)
+            .where(NormalizedEvent.event_time >= first_hour, NormalizedEvent.event_time <= now)
+            .group_by(hour, NormalizedEvent.source, is_syslog)
+        ).all()
+        last_event_at = session.exec(select(func.max(NormalizedEvent.event_time)).where(NormalizedEvent.event_time <= now)).one()
+
+    buckets = [{"hour": first_hour + timedelta(hours=i), "counts": {source: 0 for source in CONNECTOR_NAMES}} for i in range(hours)]
+    total = 0
+    for bucket_hour, source, syslog, count in rows:
+        stream = "meraki_syslog" if source == "meraki" and syslog else source
+        index = int((bucket_hour.replace(tzinfo=timezone.utc) - first_hour).total_seconds() // 3600)
+        if stream in CONNECTOR_NAMES and 0 <= index < hours:
+            buckets[index]["counts"][stream] += count
+            total += count
+    return {"hours": hours, "buckets": buckets, "total": total, "last_event_at": last_event_at}
+
+def overall_health(statuses: list[dict]) -> str:
+    healths = {s["health"] for s in statuses}
+    if "degraded" in healths:
+        return "degraded"
+    if healths == {"disabled"}:
+        return "disabled"
+    return "healthy"
 
 def insert_normalized_event(raw_event_id: int, source: str, category: str, action: str, outcome: str, identity_id: int | None = None, device_id: int | None = None, hostname: str | None = None, src_ip: str | None = None, dst_ip: str | None = None, severity: str | None = None, attributes: dict | None = None, event_time=None):
     with Session(engine) as session:
@@ -629,6 +760,24 @@ def list_incidents(status: str | None = None, severity: str | None = None):
 
         return incidents
 
+SEVERITY_RANKS = {"informational": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
+
+# an incident is as severe as its worst linked finding
+def incident_severities(incident_ids: list) -> dict:
+    if not incident_ids:
+        return {}
+    with Session(engine) as session:
+        rows = session.exec(
+            select(IncidentFinding.incident_id, Finding.severity)
+            .join(Finding, Finding.id == IncidentFinding.finding_id)
+            .where(IncidentFinding.incident_id.in_(incident_ids))
+        ).all()
+    worst = {}
+    for incident_id, severity in rows:
+        if SEVERITY_RANKS.get(severity, -1) > SEVERITY_RANKS.get(worst.get(incident_id), -1):
+            worst[incident_id] = severity
+    return worst
+
 def get_incident_detail(incident_id: int):
     with Session(engine) as session:
         incident = session.get(Incident, incident_id)
@@ -676,6 +825,74 @@ def list_unlinked_findings():
         statement = select(Finding).where(Finding.id.not_in(linked_ids)).order_by(Finding.occurred_at.desc())
         return session.exec(statement).all()
 
+FINDING_STATUSES = ("open", "acknowledged", "resolved", "false_positive")
+TRIAGE_STATUSES = ("open", "acknowledged")
+
+def _finding_out(finding, rule_title: str | None, incident_id: int | None = None, username: str | None = None) -> dict:
+    return {**finding.model_dump(), "rule_title": rule_title, "incident_id": incident_id, "username": username}
+
+# a finding can sit in more than one incident; the detail view links the earliest
+def _findings_select():
+    incident_id = select(func.min(IncidentFinding.incident_id)).where(IncidentFinding.finding_id == Finding.id).scalar_subquery()
+    return (
+        select(Finding, Rule.title, incident_id, Identity.username)
+        .join(Rule, Rule.rule_id == Finding.rule_id, isouter=True)
+        .join(Identity, Identity.id == Finding.identity_id, isouter=True)
+    )
+
+def list_findings(statuses: list[str] | None, unlinked: bool, limit: int, offset: int):
+    with Session(engine) as session:
+        statement = _findings_select()
+        if statuses:
+            statement = statement.where(Finding.status.in_(statuses))
+        if unlinked:
+            statement = statement.where(Finding.id.not_in(select(IncidentFinding.finding_id)))
+        statement = statement.order_by(Finding.occurred_at.desc(), Finding.id.desc()).offset(offset).limit(limit)
+        return [_finding_out(*row) for row in session.exec(statement).all()]
+
+def count_findings_to_triage():
+    with Session(engine) as session:
+        return session.exec(select(func.count()).select_from(Finding).where(Finding.status.in_(TRIAGE_STATUSES))).one()
+
+def update_finding(finding_id: int, actor_id: int | None, status: str | None = None, assigned_user_id: int | None = None, reassign: bool = False):
+    if status is not None and status not in FINDING_STATUSES:
+        raise ValueError("invalid finding status")
+    with Session(engine) as session:
+        finding = session.get(Finding, finding_id)
+        if not finding:
+            raise ValueError("finding not found")
+        if reassign and assigned_user_id is not None and not session.get(User, assigned_user_id):
+            raise ValueError("assigned user not found")
+
+        audit = []
+        if status is not None and status != finding.status:
+            audit.append(("finding.status_changed", {"from": finding.status, "to": status}))
+            finding.status = status
+        if reassign and assigned_user_id != finding.assigned_user_id:
+            audit.append(("finding.reassigned", {"from": finding.assigned_user_id, "to": assigned_user_id}))
+            finding.assigned_user_id = assigned_user_id
+        finding.updated_at = datetime.now(timezone.utc)
+        session.add(finding)
+        for action, details in audit:
+            session.add(AuditLog(actor_id=actor_id, action=action, resource_type="finding", resource_id=finding_id, details=details))
+        session.commit()
+        return _finding_out(*session.exec(_findings_select().where(Finding.id == finding_id)).one())
+
+# closing an incident closes what's still in triage under it; a false positive keeps its verdict
+def resolve_incident_findings(incident_id: int, actor_id: int | None):
+    with Session(engine) as session:
+        findings = session.exec(
+            select(Finding).join(IncidentFinding, IncidentFinding.finding_id == Finding.id)
+            .where(IncidentFinding.incident_id == incident_id, Finding.status.in_(TRIAGE_STATUSES))
+        ).all()
+        for finding in findings:
+            session.add(AuditLog(actor_id=actor_id, action="finding.status_changed", resource_type="finding", resource_id=finding.id,
+                                 details={"from": finding.status, "to": "resolved", "via_incident": incident_id}))
+            finding.status = "resolved"
+            finding.updated_at = datetime.now(timezone.utc)
+            session.add(finding)
+        session.commit()
+
 def get_normalized_event_detail(event_id: int):
     with Session(engine) as session:
         event = session.get(NormalizedEvent, event_id)
@@ -701,22 +918,48 @@ def get_normalized_event_detail(event_id: int):
             "raw": {"source": raw.source, "event_type": raw.event_type, "payload": raw.payload},
         }
 
-def list_normalized_events(severity: str | None = None, outcome: str | None = None, identity_id: int | None = None, limit: int = 50, offset: int = 0):
+# everything filters and pages in SQL: a live SOC holds a week of events, far too many to load and slice
+def list_normalized_events(severity: str | None = None, outcome: str | None = None, identity_id: int | None = None, source: str | None = None, q: str | None = None, ids: list[int] | None = None, limit: int = 50, offset: int = 0):
     with Session(engine) as session:
-        finding_id_by_event_id = {}
-        for finding in session.exec(select(Finding)).all():
-            for event_id in finding.evidence_event_ids:
-                finding_id_by_event_id.setdefault(event_id, finding.id)
+        # an event a finding cites counts as high, whatever its own severity
+        linked = select(Finding.id).where(Finding.evidence_event_ids.op("@>")(func.jsonb_build_array(NormalizedEvent.id))).exists()
 
         statement = select(NormalizedEvent)
+        if ids is not None:
+            statement = statement.where(NormalizedEvent.id.in_(ids))
         if outcome:
             statement = statement.where(NormalizedEvent.outcome == outcome)
         if identity_id is not None:
             statement = statement.where(NormalizedEvent.identity_id == identity_id)
-        statement = statement.order_by(NormalizedEvent.event_time.desc())
+        if source:
+            stored_source = "meraki" if source == "meraki_syslog" else source
+            statement = statement.where(NormalizedEvent.source == stored_source)
+            if stored_source == "meraki":
+                is_syslog = SecurityEvent.event_type.in_(SYSLOG_EVENT_TYPES)
+                statement = statement.join(SecurityEvent, SecurityEvent.id == NormalizedEvent.raw_event_id).where(is_syslog if source == "meraki_syslog" else ~is_syslog)
+        if q:
+            usernames = select(Identity.id).where(Identity.username == q)
+            statement = statement.where((NormalizedEvent.hostname == q) | NormalizedEvent.identity_id.in_(usernames))
+        if severity == "high":
+            statement = statement.where(linked | (NormalizedEvent.severity == "high"))
+        elif severity:
+            statement = statement.where(~linked, func.coalesce(NormalizedEvent.severity, "low") == severity)
+        statement = statement.order_by(NormalizedEvent.event_time.desc(), NormalizedEvent.id.desc())
+        if ids is None:
+            statement = statement.offset(offset).limit(limit)
+        events = session.exec(statement).all()
+
+        finding_id_by_event_id = {}
+        if events:
+            rows = session.exec(text(
+                "SELECT f.id, elem::int FROM findings f CROSS JOIN LATERAL jsonb_array_elements_text(f.evidence_event_ids) elem "
+                "WHERE elem::int = ANY(:ids) ORDER BY f.id"
+            ).bindparams(ids=[e.id for e in events])).all()
+            for finding_id, event_id in rows:
+                finding_id_by_event_id.setdefault(event_id, finding_id)
 
         results = []
-        for event in session.exec(statement).all():
+        for event in events:
             finding_id = finding_id_by_event_id.get(event.id)
             effective_severity = "high" if finding_id else (event.severity or "low")
             results.append({
@@ -734,11 +977,22 @@ def list_normalized_events(severity: str | None = None, outcome: str | None = No
                 "finding_id": finding_id,
                 "event_time": event.event_time,
             })
+        return results
 
-        if severity:
-            results = [r for r in results if r["severity"] == severity]
-
-        return results[offset:offset + limit]
+# findings, incidents and audit rows are kept forever; a finding whose evidence was pruned still reads fine
+def prune_old_events(retention_days: int, now) -> int:
+    cutoff = now - timedelta(days=retention_days)
+    # one statement, no ids round-tripped: a days-long backlog would blow postgres's 65535 bind-parameter cap.
+    # TIP matches still point at their raw event, so those security_events stay
+    with Session(engine) as session:
+        deleted = session.exec(text(
+            "WITH gone AS (DELETE FROM normalized_events WHERE event_time < :cutoff RETURNING raw_event_id), "
+            "raw AS (DELETE FROM security_events s USING gone WHERE s.id = gone.raw_event_id "
+            "AND NOT EXISTS (SELECT 1 FROM matches m WHERE m.event_id = s.id) RETURNING s.id) "
+            "SELECT count(*) FROM gone"
+        ).bindparams(cutoff=cutoff)).one()[0]
+        session.commit()
+        return deleted
 
 def list_distinct_mitre_tactics():
     with Session(engine) as session:
@@ -809,6 +1063,11 @@ def get_recent_finding(after_rule_id: str, group_by: str, group_value, window_st
             .order_by(Finding.occurred_at.desc())
         )
         return session.exec(statement).first()
+
+def finding_cites_event(rule_id: str, event_id: int) -> bool:
+    with Session(engine) as session:
+        statement = select(Finding.id).where(Finding.rule_id == rule_id, Finding.evidence_event_ids.op("@>")(func.jsonb_build_array(event_id)))
+        return session.exec(statement).first() is not None
 
 def insert_finding(rule_id: str, rule_version: int, severity: str, evidence_event_ids: list, explanation: str, occurred_at, identity_id: int | None = None, device_id: int | None = None, src_ip: str | None = None, hostname: str | None = None):
     with Session(engine) as session:

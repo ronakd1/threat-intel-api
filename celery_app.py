@@ -44,4 +44,9 @@ celery_app.conf.beat_schedule = {
         "task": "tasks.poll_meraki_syslog",
         "schedule": MERAKI_CONNECTOR_REFRESH_MINUTES * 60,
     },
+    # an interval, not a crontab: beat skips a missed 03:00 run entirely
+    "prune-events": {
+        "task": "tasks.prune_events",
+        "schedule": 3600,
+    },
 }

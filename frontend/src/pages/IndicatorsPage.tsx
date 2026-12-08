@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { Link, useParams } from "react-router-dom"
+import { Link, useParams, useSearchParams } from "react-router-dom"
 import { useQuery } from "@tanstack/react-query"
 import { Search } from "lucide-react"
 import { listIndicators, getIndicator, type IndicatorOut } from "../api/indicators"
@@ -117,11 +117,23 @@ function DetailPanel({ indicatorId }: { indicatorId: number }) {
 }
 
 export function IndicatorsPage({ initialSelectedId }: { initialSelectedId?: number } = {}) {
+  const [searchParams] = useSearchParams()
+  const urlQuery = searchParams.get("q") ?? ""
   const [type, setType] = useState<string>("")
   const [offset, setOffset] = useState(0)
-  const [queryInput, setQueryInput] = useState("")
-  const [submittedQuery, setSubmittedQuery] = useState("")
+  const [queryInput, setQueryInput] = useState(urlQuery)
+  const [submittedQuery, setSubmittedQuery] = useState(urlQuery)
+  const [lastUrlQuery, setLastUrlQuery] = useState(urlQuery)
   const [selectedId, setSelectedId] = useState<number | undefined>(initialSelectedId)
+
+  // a new topbar search while already on this page
+  if (urlQuery !== lastUrlQuery) {
+    setLastUrlQuery(urlQuery)
+    setQueryInput(urlQuery)
+    setSubmittedQuery(urlQuery)
+    setOffset(0)
+    setSelectedId(undefined)
+  }
 
   const { data, error, isPending } = useQuery({
     queryKey: ["indicators", type, offset, submittedQuery],

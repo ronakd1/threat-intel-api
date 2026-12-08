@@ -5,6 +5,7 @@ import { IntelligencePage } from "./pages/IntelligencePage"
 import { DetectPage } from "./pages/DetectPage"
 import { InvestigatePage } from "./pages/InvestigatePage"
 import { LogsPage } from "./pages/LogsPage"
+import { AlertsPage } from "./pages/AlertsPage"
 import { IndicatorsPage } from "./pages/IndicatorsPage"
 import { IndicatorDetailPage } from "./pages/IndicatorDetailPage"
 import { SourcesPage } from "./pages/SourcesPage"
@@ -27,6 +28,7 @@ function App() {
         <Route path="/intelligence" element={<IntelligencePage />} />
         <Route path="/detect" element={<DetectPage />} />
         <Route path="/alerts" element={<InvestigatePage />} />
+        <Route path="/findings" element={<AlertsPage />} />
         <Route path="/events" element={<LogsPage />} />
         <Route path="/indicators" element={<IndicatorsPage />} />
         <Route path="/indicators/:id" element={<IndicatorDetailPage />} />

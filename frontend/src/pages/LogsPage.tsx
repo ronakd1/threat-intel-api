@@ -1,7 +1,9 @@
 import { useState } from "react"
-import { Link } from "react-router-dom"
+import { Link, useSearchParams } from "react-router-dom"
 import { useQuery } from "@tanstack/react-query"
-import { listEvents, getEvent, type EventOut, type RawEventOut } from "../api/events"
+import { listEvents, type EventOut } from "../api/events"
+import { EventDetail } from "../components/EventDetail"
+import { LIVE_REFETCH_MS } from "../lib/live"
 
 const SEVERITY_CLASS: Record<string, string> = {
   low: "text-gray-500",
@@ -11,18 +13,8 @@ const SEVERITY_CLASS: Record<string, string> = {
 
 const PAGE_SIZE = 50
 
-// syslog stays the exact line the device sent; JSON payloads are pretty-printed
-function rawLogText(raw: RawEventOut) {
-  return typeof raw.payload.syslog === "string" ? raw.payload.syslog : JSON.stringify(raw.payload, null, 2)
-}
-
 function EventRow({ event }: { event: EventOut }) {
   const [expanded, setExpanded] = useState(false)
-  const { data: detail, error } = useQuery({
-    queryKey: ["event", event.id],
-    queryFn: () => getEvent(event.id),
-    enabled: expanded,
-  })
 
   return (
     <>
@@ -38,31 +30,7 @@ function EventRow({ event }: { event: EventOut }) {
       {expanded && (
         <tr className="border-b dark:border-slate-800">
           <td colSpan={5} className="px-4 py-3 bg-gray-50 dark:bg-slate-900 text-xs">
-            {error && <p className="text-red-600">{error instanceof Error ? error.message : "failed to load event"}</p>}
-            {detail && (
-              <div className="space-y-3">
-                <div className="flex flex-wrap gap-x-6 gap-y-1">
-                  <span><span className="text-gray-500">Source</span> {detail.source} · {detail.raw.event_type}</span>
-                  <span><span className="text-gray-500">Category</span> {detail.category} / {detail.action}</span>
-                  <span><span className="text-gray-500">Host</span> {detail.hostname ?? "-"}</span>
-                  <span><span className="text-gray-500">Flow</span> {detail.src_ip ?? "-"} → {detail.dst_ip ?? "-"}</span>
-                </div>
-                {Object.keys(detail.attributes).length > 0 && (
-                  <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-0.5">
-                    {Object.entries(detail.attributes).map(([key, value]) => (
-                      <div key={key} className="contents">
-                        <dt className="text-gray-500 font-mono">{key}</dt>
-                        <dd className="font-mono break-all">{typeof value === "string" ? value : JSON.stringify(value)}</dd>
-                      </div>
-                    ))}
-                  </dl>
-                )}
-                <div>
-                  <div className="text-gray-500 mb-1">Raw log</div>
-                  <pre data-testid="raw-log" className="font-mono text-[11px] whitespace-pre overflow-x-auto bg-white dark:bg-slate-950 border dark:border-slate-700 rounded p-2">{rawLogText(detail.raw)}</pre>
-                </div>
-              </div>
-            )}
+            <EventDetail eventId={event.id} />
           </td>
         </tr>
       )}
@@ -70,12 +38,26 @@ function EventRow({ event }: { event: EventOut }) {
   )
 }
 
+const SOURCES = [
+  { value: "", label: "All" },
+  { value: "ad", label: "Active Directory" },
+  { value: "defender", label: "Windows Defender" },
+  { value: "meraki", label: "Cisco Meraki" },
+  { value: "meraki_syslog", label: "Cisco Meraki syslog" },
+]
+
 export function LogsPage() {
+  const [searchParams, setSearchParams] = useSearchParams()
+  const q = searchParams.get("q") ?? ""
   const [severity, setSeverity] = useState("")
+  const [source, setSource] = useState("")
   const [offset, setOffset] = useState(0)
+  const filters = { ...(severity ? { severity } : {}), ...(source ? { source } : {}), ...(q ? { q } : {}), offset }
+  // only the newest page follows the live stream; older pages hold still while you read them
   const { data, error, isPending } = useQuery({
-    queryKey: ["events", severity, offset],
-    queryFn: () => listEvents({ ...(severity ? { severity } : {}), offset }),
+    queryKey: ["events", filters],
+    queryFn: () => listEvents(filters),
+    refetchInterval: offset === 0 ? LIVE_REFETCH_MS : false,
   })
 
   function handleSeverityChange(value: string) {
@@ -83,22 +65,54 @@ export function LogsPage() {
     setOffset(0)
   }
 
+  function handleSourceChange(value: string) {
+    setSource(value)
+    setOffset(0)
+  }
+
+  function clearSearch() {
+    setSearchParams({})
+    setOffset(0)
+  }
+
   return (
     <div className="p-6 dark:text-slate-100">
-      <h1 className="text-xl font-semibold mb-4">Logs</h1>
+      <h1 className="text-xl font-semibold mb-4">Events</h1>
 
-      <label htmlFor="severity-filter" className="block text-sm mb-1">Severity</label>
-      <select
-        id="severity-filter"
-        className="mb-4 border rounded px-2 py-1 dark:bg-slate-900 dark:border-slate-700"
-        value={severity}
-        onChange={(e) => handleSeverityChange(e.target.value)}
-      >
-        <option value="">All</option>
-        <option value="low">Low</option>
-        <option value="medium">Medium</option>
-        <option value="high">High</option>
-      </select>
+      <div className="flex gap-4 items-end mb-4">
+        <div>
+          <label htmlFor="severity-filter" className="block text-sm mb-1">Severity</label>
+          <select
+            id="severity-filter"
+            className="border rounded px-2 py-1 dark:bg-slate-900 dark:border-slate-700"
+            value={severity}
+            onChange={(e) => handleSeverityChange(e.target.value)}
+          >
+            <option value="">All</option>
+            <option value="low">Low</option>
+            <option value="medium">Medium</option>
+            <option value="high">High</option>
+          </select>
+        </div>
+        <div>
+          <label htmlFor="source-filter" className="block text-sm mb-1">Source</label>
+          <select
+            id="source-filter"
+            className="border rounded px-2 py-1 dark:bg-slate-900 dark:border-slate-700"
+            value={source}
+            onChange={(e) => handleSourceChange(e.target.value)}
+          >
+            {SOURCES.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
+          </select>
+        </div>
+        {q && (
+          <span className="inline-flex items-center gap-1.5 border rounded-full px-2.5 py-1 text-sm dark:border-slate-700">
+            <span className="text-gray-500">Host or user</span>
+            <span>{q}</span>
+            <button type="button" aria-label={`Clear search ${q}`} onClick={clearSearch} className="text-gray-500 hover:text-gray-900">×</button>
+          </span>
+        )}
+      </div>
 
       {isPending && <p>Loading...</p>}
       {error && <p className="text-red-600">{error instanceof Error ? error.message : "failed to load events"}</p>}

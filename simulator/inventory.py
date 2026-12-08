@@ -19,7 +19,10 @@ DEVICE_COUNTS = [("workstation", 25), ("server", 2), ("domain_controller", 1)]
 SIMULATED_PERIOD_START = datetime(2026, 1, 1, tzinfo=timezone.utc)
 SIMULATED_PERIOD_END = datetime(2027, 1, 1, tzinfo=timezone.utc)
 
-def generate_inventory(seed: int) -> tuple[list[dict], list[dict], list[dict]]:
+# live mode passes a period around now; leases from the fixed 2026 period would expire mid-run
+def generate_inventory(seed: int, period_start=None, period_end=None) -> tuple[list[dict], list[dict], list[dict]]:
+    period_start = period_start or SIMULATED_PERIOD_START
+    period_end = period_end or SIMULATED_PERIOD_END
     rng = random.Random(seed)
 
     identities = []
@@ -59,8 +62,8 @@ def generate_inventory(seed: int) -> tuple[list[dict], list[dict], list[dict]]:
         leases.append({
             "mac": mac_address,
             "ip": ip,
-            "leased_at": SIMULATED_PERIOD_START.isoformat(),
-            "expires_at": SIMULATED_PERIOD_END.isoformat(),
+            "leased_at": period_start.isoformat(),
+            "expires_at": period_end.isoformat(),
         })
         counter += 1
 

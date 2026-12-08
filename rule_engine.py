@@ -1,5 +1,5 @@
 from datetime import timedelta
-from database import list_enabled_rules, get_normalized_events_matching, get_correlated_event, get_recent_finding, insert_finding, create_or_update_incident
+from database import list_enabled_rules, get_normalized_events_matching, get_correlated_event, get_recent_finding, insert_finding, create_or_update_incident, finding_cites_event
 from models import NormalizedEvent
 
 SCOPE_FIELDS = ("identity_id", "device_id", "src_ip", "hostname")
@@ -113,25 +113,57 @@ def _evaluate_rule(rule, event: NormalizedEvent):
         prior_finding = get_recent_finding(after_rule_id, group_by, group_value, window_start, window_end)
         if not prior_finding:
             return None
-
-        finding = insert_finding(
-            rule_id=rule.rule_id,
-            rule_version=rule.version,
-            severity=rule.severity,
-            evidence_event_ids=[*prior_finding.evidence_event_ids, event.id],
-            explanation=rule.title,
-            occurred_at=event.event_time,
-            **scope_kwargs,
-        )
-        create_or_update_incident(prior_finding.id, finding.id, rule.title, event.event_time)
-        return finding
+        # already fired from the look-forward side when the prior finding landed after this event
+        if finding_cites_event(rule.rule_id, event.id):
+            return None
+        return _fire_sequence(rule, prior_finding, event, scope_kwargs)
 
     return None
 
+def _fire_sequence(rule, prior_finding, event: NormalizedEvent, scope_kwargs: dict):
+    finding = insert_finding(
+        rule_id=rule.rule_id,
+        rule_version=rule.version,
+        severity=rule.severity,
+        evidence_event_ids=[*prior_finding.evidence_event_ids, event.id],
+        explanation=rule.title,
+        occurred_at=event.event_time,
+        **scope_kwargs,
+    )
+    create_or_update_incident(prior_finding.id, finding.id, rule.title, event.event_time)
+    return finding
+
+# connectors drain backlogs independently, so the later leg of a sequence can be stored before the finding it
+# follows exists. when that finding lands, look forward over its window for events already ingested
+def _fire_sequences_after(finding, rules) -> list:
+    fired = []
+    for rule in rules:
+        condition = rule.condition
+        if condition.get("kind") != "sequence" or condition.get("after_rule_id") != finding.rule_id:
+            continue
+        try:
+            group_by = condition["group_by"]
+            group_value = getattr(finding, group_by)
+            if group_by not in SCOPE_FIELDS or group_value is None:
+                continue
+            window_end = finding.occurred_at + timedelta(minutes=condition["window_minutes"])
+            selection = rule.selections[condition["selection"]]
+            candidates = get_normalized_events_matching(selection, group_by, group_value, finding.occurred_at, window_end, category=rule.logsource.get("category"))
+        except (KeyError, AttributeError, TypeError):
+            continue
+        for event in sorted(candidates, key=lambda e: e.event_time):
+            if event.id in finding.evidence_event_ids or finding_cites_event(rule.rule_id, event.id):
+                continue
+            new_finding = _fire_sequence(rule, finding, event, _scope_kwargs(group_by, group_value))
+            fired.append(new_finding)
+            fired.extend(_fire_sequences_after(new_finding, rules))
+    return fired
+
 def evaluate_rules_for_event(event: NormalizedEvent) -> list:
     findings = []
+    rules = list_enabled_rules()
 
-    for rule in list_enabled_rules():
+    for rule in rules:
         if rule.logsource.get("category") != event.category:
             continue
 
@@ -142,5 +174,6 @@ def evaluate_rules_for_event(event: NormalizedEvent) -> list:
 
         if finding:
             findings.append(finding)
+            findings.extend(_fire_sequences_after(finding, rules))
 
     return findings

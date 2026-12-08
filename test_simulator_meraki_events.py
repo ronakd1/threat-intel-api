@@ -79,9 +79,11 @@ def test_inject_malicious_file_then_alert_scenario_produces_matching_pair():
     assert alert_event["blocked"] is False and alert_event["message"].startswith("MALWARE-CNC")
     assert file_event["clientMac"] == alert_event["clientMac"]
 
-def test_simulator_security_events_endpoint_pages_like_the_real_api():
+def test_simulator_security_events_endpoint_pages_like_the_real_api(monkeypatch):
     from fastapi.testclient import TestClient
+    import simulator.main
     from simulator.main import app, MERAKI_EVENTS
+    monkeypatch.setattr(simulator.main, "SIMULATOR_MODE", "replay")
     client = TestClient(app)
     base = "/sim/meraki/api/v1/organizations/549236/appliance/security/events"
 

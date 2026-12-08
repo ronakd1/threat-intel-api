@@ -16,7 +16,7 @@ AD_IDENTITY_RULES: list[dict] = [
         "rule_id": "AUTH-002",
         "title": "Successful logon following a failed-logon burst",
         "logsource": {"category": "authentication"},
-        "selections": {"sel_success": {"outcome": "success"}},
+        "selections": {"sel_success": {"action": "logon", "outcome": "success"}},
         "condition": {"kind": "sequence", "selection": "sel_success", "after_rule_id": "AUTH-001", "group_by": "identity_id", "window_minutes": 5},
         "severity": "high",
     
@@ -202,7 +202,9 @@ AD_IDENTITY_RULES: list[dict] = [
         "rule_id": "PRIV-001",
         "title": "Member added to a sensitive security group",
         "logsource": {"category": "privilege_management"},
-        "selections": {"sel_group_add": {"category": "privilege_management", "action": "group_membership_change"}},
+        # built-in privileged AD groups only; staff join class/department groups all day
+        "selections": {"sel_group_add": {"category": "privilege_management", "action": "group_membership_change",
+                                         "group_name": ["Domain Admins", "Enterprise Admins", "Schema Admins", "Administrators", "Account Operators", "Backup Operators", "Server Operators", "Group Policy Creator Owners"]}},
         "condition": {"kind": "match", "selection": "sel_group_add"},
         "severity": "high",
 

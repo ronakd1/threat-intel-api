@@ -1,18 +1,19 @@
-import { COVERAGE_POINTS } from "../lib/coverageMapData"
+import { useMemo } from "react"
+import { COVERAGE_GRID } from "../lib/coverageGrid"
+import { LEVEL_COLOR, coverageLevels } from "../lib/coverageLevels"
 
-const LEVEL_COLOR: Record<0 | 1 | 2 | 3, string> = {
-  0: "#d6dfd8",
-  1: "#acceb8",
-  2: "#74ad8b",
-  3: "#248460",
-}
-
-export function CoverageMap() {
+export function CoverageMap({ countries }: { countries: Record<string, number> }) {
+  const levels = useMemo(() => coverageLevels(countries), [countries])
   return (
-    <svg viewBox="0 0 720 202" className="w-full h-auto" role="img" aria-label="Illustrative threat intelligence feed coverage by region">
-      {COVERAGE_POINTS.map(([xPct, yPct, level], i) => (
-        <circle key={i} cx={(xPct / 100) * 720} cy={(yPct / 100) * 202} r={1.75} fill={LEVEL_COLOR[level]} />
-      ))}
+    <svg viewBox="0 0 720 202" className="w-full h-auto" role="img" aria-label="Threat intelligence IP indicators by country">
+      {COVERAGE_GRID.map(([x, y, iso2]) => {
+        const count = countries[iso2] ?? 0
+        return (
+          <circle key={`${x},${y}`} cx={x} cy={y} r={1.75} data-country={iso2} fill={LEVEL_COLOR[levels[iso2] ?? 0]}>
+            <title>{`${iso2}: ${count.toLocaleString()} indicator${count === 1 ? "" : "s"}`}</title>
+          </circle>
+        )
+      })}
     </svg>
   )
 }

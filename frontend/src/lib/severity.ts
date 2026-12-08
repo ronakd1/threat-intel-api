@@ -13,6 +13,8 @@ export function normalizeSeverity(value: string | null | undefined): SeverityLev
   return "low"
 }
 
+export const SEVERITY_RANK: Record<SeverityLevel, number> = { low: 0, medium: 1, high: 2 }
+
 export function severityFromRiskScore(score: number | null | undefined): SeverityLevel {
   if (score == null) return "low"
   if (score >= 80) return "high"

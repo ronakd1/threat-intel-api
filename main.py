@@ -5,7 +5,8 @@ import requests
 import secrets
 from datetime import datetime, timezone
 from database import get_user_by_username, engine, get_user_by_id, get_or_create_source, upsert_indicator, insert_observation, list_indicators, list_indicator_findings, get_indicator_by_id, get_observations_for_indicator, get_observations_with_source_reliability, update_indicator_risk_score, insert_security_event, find_indicator, insert_match, create_alert, get_normalized_event_detail, list_alerts, get_alert_by_id, update_alert_status, update_alert_assignee, get_or_create_relationship, get_relationships_for_indicator, insert_audit_log, list_audit_logs, list_sources, update_source_last_success, get_match_by_id, list_users, count_indicators, count_open_alerts, list_rules, get_rule_with_deployments, create_rule, update_rule, toggle_rule_deployment, list_distinct_mitre_tactics, list_distinct_risk_scenarios
-from database import get_or_create_rule_deployment, list_incidents, get_incident_detail, update_incident_status, update_incident_assignee, list_unlinked_findings, list_normalized_events
+from database import list_connector_status, overall_health, set_connector_enabled, list_findings, update_finding, count_findings_to_triage, resolve_incident_findings, ingestion_buckets, indicator_coverage
+from database import get_or_create_rule_deployment, list_incidents, incident_severities, get_incident_detail, update_incident_status, update_incident_assignee, list_unlinked_findings, list_normalized_events
 from normalization import normalize_ip, normalize_domain, normalize_url, normalize_hash, normalize_cidr
 from scoring import score_observations, severity_for_score
 
@@ -16,6 +17,7 @@ from sqlmodel import Session, select
 import json
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.middleware.cors import CORSMiddleware
+from config import ORG_NAME, SIMULATED_ENVIRONMENT
 from config import CLIENT_API_KEY, ABUSEIPDB_API_KEY, ABUSEIPDB_URL, THREATFOX_API_KEY, THREATFOX_URL, URLHAUS_API_KEY, URLHAUS_URL
 
 app = FastAPI()
@@ -135,6 +137,26 @@ class StatsOut(BaseModel):
     indicators_count: int
     sources_count: int
     open_alerts_count: int | None
+    open_findings_count: int | None
+
+class CoverageOut(BaseModel):
+    countries: dict[str, int]
+    ip_indicators: int
+    geolocated: int
+
+class ConfigOut(BaseModel):
+    org_name: str
+    simulated: bool
+
+class IngestionBucketOut(BaseModel):
+    hour: datetime
+    counts: dict[str, int]
+
+class IngestionOut(BaseModel):
+    hours: int
+    buckets: list[IngestionBucketOut]
+    total: int
+    last_event_at: datetime | None
 
 class AlertDetailOut(BaseModel):
     id: int
@@ -200,6 +222,24 @@ class RuleUpdate(BaseModel):
 class RuleDeploymentUpdate(BaseModel):
     enabled: bool
 
+class ConnectorOut(BaseModel):
+    source: str
+    name: str
+    enabled: bool
+    last_polled_at: datetime | None
+    last_success_at: datetime | None
+    consecutive_failures: int
+    last_event_at: datetime | None
+    lag_seconds: int | None
+    health: str
+
+class ConnectorsOut(BaseModel):
+    overall: str
+    connectors: list[ConnectorOut]
+
+class ConnectorUpdate(BaseModel):
+    enabled: bool
+
 class FindingOut(BaseModel):
     id: int
     rule_id: str
@@ -212,6 +252,15 @@ class FindingOut(BaseModel):
     evidence_event_ids: list
     explanation: str
     occurred_at: datetime
+    status: str
+    assigned_user_id: int | None
+    rule_title: str | None = None
+    incident_id: int | None = None
+    username: str | None = None
+
+class FindingUpdate(BaseModel):
+    status: str | None = None
+    assigned_user_id: int | None = None
 
 class IncidentOut(BaseModel):
     id: int
@@ -221,6 +270,7 @@ class IncidentOut(BaseModel):
     first_seen: datetime
     last_seen: datetime
     assigned_user_id: int | None
+    severity: str | None = None
 
 class IncidentDetailOut(BaseModel):
     incident: IncidentOut
@@ -945,6 +995,20 @@ def patch_rule_deployment(rule_id: str, deployment_id: int, update: RuleDeployme
     insert_audit_log(current_user.id, "rule_deployment.toggled", "rule_deployment", updated.id, details={"rule_id": rule_id, "enabled": update.enabled})
     return updated
 
+@app.get("/connectors", response_model=ConnectorsOut)
+def get_connectors(current_user = Depends(require_role("analyst"))):
+    statuses = list_connector_status(datetime.now(timezone.utc))
+    return {"overall": overall_health(statuses), "connectors": statuses}
+
+@app.patch("/connectors/{source}", response_model=ConnectorOut)
+def patch_connector(source: str, update: ConnectorUpdate, current_user = Depends(require_role("admin"))):
+    try:
+        state = set_connector_enabled(source, update.enabled)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="connector not found")
+    insert_audit_log(current_user.id, "connector.toggled", "connector", state.id, details={"source": source, "enabled": update.enabled})
+    return next(s for s in list_connector_status(datetime.now(timezone.utc)) if s["source"] == source)
+
 @app.get("/mitre-tactics", response_model=list[str])
 def get_mitre_tactics(current_user = Depends(require_role("analyst"))):
     return list_distinct_mitre_tactics()
@@ -955,14 +1019,21 @@ def get_risk_scenarios(current_user = Depends(require_role("analyst"))):
 
 @app.get("/incidents", response_model=list[IncidentOut])
 def get_incidents(status: str | None = None, severity: str | None = None, current_user = Depends(require_role("analyst"))):
-    return list_incidents(status=status, severity=severity)
+    return _incidents_out(list_incidents(status=status, severity=severity))
+
+def _incidents_out(incidents: list) -> list:
+    severities = incident_severities([i.id for i in incidents])
+    return [{**i.model_dump(), "severity": severities.get(i.id)} for i in incidents]
+
+def _incident_out(incident):
+    return _incidents_out([incident])[0]
 
 @app.get("/incidents/{incident_id}", response_model=IncidentDetailOut)
 def get_incident(incident_id: int, current_user = Depends(require_role("analyst"))):
     detail = get_incident_detail(incident_id)
     if not detail["incident"]:
         raise HTTPException(status_code=404, detail="incident not found")
-    return detail
+    return {**detail, "incident": _incident_out(detail["incident"])}
 
 def close_incident_status(incident_id: int, new_status: str, actor_id: int | None):
     existing = get_incident_detail(incident_id)["incident"]
@@ -972,6 +1043,8 @@ def close_incident_status(incident_id: int, new_status: str, actor_id: int | Non
 
     updated = update_incident_status(incident_id, new_status)
     insert_audit_log(actor_id, "incident.status_changed", "incident", incident_id, details={"from": old_status, "to": new_status})
+    if new_status == "resolved":
+        resolve_incident_findings(incident_id, actor_id)
     return updated
 
 def reassign_incident(incident_id: int, assigned_user_id: int | None, actor_id: int | None):
@@ -991,7 +1064,7 @@ def patch_incident(incident_id: int, update: IncidentUpdate, current_user = Depe
         detail = get_incident_detail(incident_id)
         if not detail["incident"]:
             raise HTTPException(status_code=404, detail="incident not found")
-        return detail["incident"]
+        return _incident_out(detail["incident"])
 
     incident = None
     if "status" in changes:
@@ -1008,29 +1081,64 @@ def patch_incident(incident_id: int, update: IncidentUpdate, current_user = Depe
             if "incident" in str(exc):
                 raise HTTPException(status_code=404, detail="incident not found")
             raise HTTPException(status_code=400, detail="assigned user not found")
-    return incident
+    return _incident_out(incident)
 
+# unlinked defaults true: the incident page's loose-findings list predates triage
 @app.get("/findings", response_model=list[FindingOut])
-def get_findings(current_user = Depends(require_role("analyst"))):
-    return list_unlinked_findings()
+def get_findings(status: str | None = None, unlinked: bool = True, limit: int = 50, offset: int = 0, current_user = Depends(require_role("analyst"))):
+    statuses = [s for s in status.split(",") if s] if status else None
+    return list_findings(statuses=statuses, unlinked=unlinked, limit=min(limit, 100), offset=offset)
+
+@app.patch("/findings/{finding_id}", response_model=FindingOut)
+def patch_finding(finding_id: int, update: FindingUpdate, current_user = Depends(require_role("analyst"))):
+    changes = update.model_dump(exclude_unset=True)
+    try:
+        return update_finding(finding_id, current_user.id, status=changes.get("status"), assigned_user_id=changes.get("assigned_user_id"), reassign="assigned_user_id" in changes)
+    except ValueError as exc:
+        if str(exc) == "finding not found":
+            raise HTTPException(status_code=404, detail="finding not found")
+        raise HTTPException(status_code=400, detail=str(exc))
 
 @app.get("/events", response_model=list[EventOut])
-def get_events(severity: str | None = None, outcome: str | None = None, identity_id: int | None = None, limit: int = 50, offset: int = 0, current_user = Depends(require_role("analyst"))):
+def get_events(severity: str | None = None, outcome: str | None = None, identity_id: int | None = None, source: str | None = None, q: str | None = None, ids: str | None = None, limit: int = 50, offset: int = 0, current_user = Depends(require_role("analyst"))):
     limit = min(limit, 100)
-    return list_normalized_events(severity=severity, outcome=outcome, identity_id=identity_id, limit=limit, offset=offset)
+    event_ids = None
+    if ids:
+        try:
+            event_ids = [int(i) for i in ids.split(",") if i]
+        except ValueError:
+            raise HTTPException(status_code=400, detail="ids must be integers")
+        if len(event_ids) > 200:
+            raise HTTPException(status_code=400, detail="too many ids")
+    return list_normalized_events(severity=severity, outcome=outcome, identity_id=identity_id, source=source, q=q, ids=event_ids, limit=limit, offset=offset)
 
 @app.get("/users", response_model=list[UserOut])
 def get_users(current_user = Depends(require_role("analyst"))):
     return list_users()
 
+@app.get("/stats/ingestion", response_model=IngestionOut)
+def get_ingestion(hours: int = 24, current_user = Depends(require_role("analyst"))):
+    if hours not in (24, 168):
+        raise HTTPException(status_code=400, detail="hours must be 24 or 168")
+    return ingestion_buckets(hours, datetime.now(timezone.utc))
+
 @app.get("/stats", response_model=StatsOut)
 def get_stats(current_user = Depends(require_role("viewer"))):
-    open_alerts_count = count_open_alerts() if current_user.role in ("analyst", "admin") else None
+    is_analyst = current_user.role in ("analyst", "admin")
     return StatsOut(
         indicators_count=count_indicators(),
         sources_count=len(list_sources()),
-        open_alerts_count=open_alerts_count,
+        open_alerts_count=count_open_alerts() if is_analyst else None,
+        open_findings_count=count_findings_to_triage() if is_analyst else None,
     )
+
+@app.get("/indicators/coverage", response_model=CoverageOut)
+def get_indicator_coverage(current_user = Depends(require_role("viewer"))):
+    return indicator_coverage()
+
+@app.get("/config", response_model=ConfigOut)
+def get_config(current_user = Depends(require_role("viewer"))):
+    return {"org_name": ORG_NAME, "simulated": SIMULATED_ENVIRONMENT}
 
 @app.get("/indicators/findings", response_model=list[IndicatorFindingOut])
 def get_indicator_findings(sort: str = "risk", since_hours: int = 168, limit: int = 10, type: str | None = None, q: str | None = None, current_user = Depends(require_role("viewer"))):

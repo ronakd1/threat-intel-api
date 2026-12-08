@@ -29,6 +29,22 @@ beforeEach(() => {
   vi.spyOn(indicatorsApi, "getIndicator").mockResolvedValue({ ...sampleIndicator, observations: [] });
 });
 
+describe("IndicatorsPage from topbar search", () => {
+  it("searches the q from the URL", async () => {
+    const list = vi.spyOn(indicatorsApi, "listIndicators").mockResolvedValue([sampleIndicator]);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={["/indicators?q=185.220.101.4"]}>
+          <IndicatorsPage />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    await waitFor(() => expect(list).toHaveBeenCalledWith(undefined, 0, "185.220.101.4"));
+    expect(screen.getByDisplayValue("185.220.101.4")).toBeInTheDocument();
+  });
+});
+
 describe("IndicatorsPage", () => {
   it("shows a loading message while indicators are being fetched", () => {
     vi.spyOn(indicatorsApi, "listIndicators").mockReturnValue(new Promise(() => {}));

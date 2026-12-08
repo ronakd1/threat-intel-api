@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from "vitest"
+import { describe, it, expect, vi, beforeEach } from "vitest"
 import { render, screen, fireEvent, waitFor, within } from "@testing-library/react"
 import { MemoryRouter } from "react-router-dom"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
@@ -28,6 +28,45 @@ const sampleEvents = [
     severity: "low", finding_id: null, event_time: "2026-01-07T08:27:21Z",
   },
 ]
+
+function renderAt(path: string) {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={[path]}>
+        <LogsPage />
+      </MemoryRouter>
+    </QueryClientProvider>
+  )
+}
+
+describe("LogsPage live filters", () => {
+  beforeEach(() => vi.restoreAllMocks())
+
+  it("applies q from the URL", async () => {
+    const listSpy = vi.spyOn(eventsApi, "listEvents").mockResolvedValue(sampleEvents)
+    renderAt("/events?q=lt-007")
+    await screen.findByRole("table")
+    expect(listSpy).toHaveBeenCalledWith({ q: "lt-007", offset: 0 })
+    expect(screen.getByText("lt-007")).toBeInTheDocument()
+  })
+
+  it("removing the q chip drops the filter", async () => {
+    const listSpy = vi.spyOn(eventsApi, "listEvents").mockResolvedValue(sampleEvents)
+    renderAt("/events?q=lt-007")
+    await screen.findByRole("table")
+    fireEvent.click(screen.getByRole("button", { name: "Clear search lt-007" }))
+    await waitFor(() => expect(listSpy).toHaveBeenLastCalledWith({ offset: 0 }))
+  })
+
+  it("filters by connector stream", async () => {
+    const listSpy = vi.spyOn(eventsApi, "listEvents").mockResolvedValue(sampleEvents)
+    renderAt("/events")
+    await screen.findByRole("table")
+    fireEvent.change(screen.getByLabelText(/source/i), { target: { value: "meraki_syslog" } })
+    await waitFor(() => expect(listSpy).toHaveBeenLastCalledWith({ source: "meraki_syslog", offset: 0 }))
+  })
+})
 
 describe("LogsPage", () => {
   it("renders events with their outcome and a severity badge", async () => {

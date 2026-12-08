@@ -1,5 +1,8 @@
 import copy
+import pytest
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+from simulator import live
 from sqlmodel import Session, select
 from database import engine, upsert_identity, upsert_device, upsert_dhcp_lease, get_identity_by_external_id, upsert_indicator
 from models import Finding, Incident, IncidentFinding
@@ -12,6 +15,7 @@ from simulator.meraki_syslog import generate_benign_meraki_syslog, inject_latera
 from connectors import ingest_ad_events, ingest_defender_events, ingest_meraki_events, ingest_meraki_syslog_lines
 from rule_engine import evaluate_rules_for_event
 from rules_seed import seed_rules
+from simulator.cross_source import build_failed_login_event as _build_failed_login_event, build_ids_alert_event as _ids_alert_event, build_tls_decrypt_alert_event as _tls_decrypt_alert_event, build_defender_process_event as _defender_process_event
 
 SEED = 42
 START_TIME = datetime(2026, 1, 1, tzinfo=timezone.utc)
@@ -56,6 +60,33 @@ def test_rule_engine_against_realistic_ad_replay(clean_db):
     assert auth_001_findings[0].id in linked_finding_ids
     assert auth_002_findings[0].id in linked_finding_ids
     assert len({link.incident_id for link in links}) == 1
+
+# the live 24h stream caught both: a teacher added to a class group, and a session ending right after someone else's burst
+def test_non_sensitive_group_add_and_logoff_after_burst_stay_clean(clean_db):
+    from simulator.ad_events import _build_group_membership_event, _build_logoff_event, SENSITIVE_GROUPS, NON_SENSITIVE_GROUP
+    identities, devices, _ = generate_inventory(SEED)
+    for identity in identities:
+        upsert_identity(identity["external_id"], identity["username"], identity["display_name"])
+    for device in devices:
+        upsert_device(device["external_id"], device["hostname"], device["device_type"])
+    seed_rules()
+
+    events = inject_failed_login_burst_scenario(generate_benign_ad_events(SEED, identities, devices, count=1, start_time=START_TIME), SEED, identities, devices, at_index=0)
+    events = [e for e in events if e["EventID"] == 4625]
+    burst_end = max(datetime.fromisoformat(e["TimeCreated"]) for e in events)
+    victim = next(i for i in identities if i["username"] == events[0]["EventData"]["TargetUserName"])
+    victim_host = next(d for d in devices if d["hostname"] == events[0]["EventData"]["WorkstationName"])
+    events.append(_build_logoff_event(burst_end + timedelta(seconds=30), victim, victim_host, "0x1a2b3c"))
+    events.append(_build_group_membership_event(burst_end + timedelta(minutes=1), identities[0], identities[1], NON_SENSITIVE_GROUP))
+    events.append(_build_group_membership_event(burst_end + timedelta(minutes=2), identities[0], identities[2], SENSITIVE_GROUPS[0]))
+
+    for raw_event in events:
+        for normalized_event in ingest_ad_events([raw_event])["normalized_events"]:
+            evaluate_rules_for_event(normalized_event)
+
+    with Session(engine) as session:
+        fired = sorted(f.rule_id for f in session.exec(select(Finding)).all())
+    assert fired == ["AUTH-001", "PRIV-001"]
 
 def _build_burst_event(template: dict, identity: dict, device: dict, time, file_name: str, folder_path: str, command_line: str, report_id: int) -> dict:
     event = copy.deepcopy(template)
@@ -254,46 +285,8 @@ def test_meraki_rule_engine_against_realistic_network_replay(clean_db):
     assert found["MERAKI-012"].id in linked_finding_ids
     assert len({link.incident_id for link in links}) == 1
 
-def _build_failed_login_event(identity: dict, device: dict, time) -> dict:
-    return {
-        "EventID": 4625,
-        "TimeCreated": time.isoformat(),
-        "Computer": f"{device['hostname']}.corp.local",
-        "Channel": "Security",
-        "EventData": {
-            "TargetUserSid": "S-1-5-21-111111111-222222222-333333333-9999",
-            "TargetUserName": identity["username"],
-            "TargetDomainName": "CORP",
-            "SubjectUserSid": "S-1-0-0",
-            "SubjectLogonId": "0x0",
-            "Status": "0xC000006D",
-            "SubStatus": "0xC000006A",
-            "FailureReason": "%%2313",
-            "LogonType": 3,
-            "LogonProcessName": "NtLmSsp ",
-            "AuthenticationPackageName": "NTLM",
-            "WorkstationName": device["hostname"],
-            "IpAddress": "203.0.113.50",
-            "IpPort": 51000,
-        },
-    }
 
-def _ids_alert_event(device: dict, time, blocked: bool, priority: str, sid: int) -> dict:
-    return {
-        "ts": _meraki_ts(time), "eventType": "IDS Alert", "deviceMac": MX_DEVICE_MAC,
-        "clientMac": device["mac_address"], "srcIp": f"{device['ip']}:{50000 + sid % 10000}", "destIp": "185.220.101.7:443",
-        "protocol": "tcp/ip", "priority": priority, "classification": "30", "blocked": blocked,
-        "message": "POLICY-OTHER HTTP request by IPv4 address attempt", "signature": f"1:{sid}:1", "sigSource": "",
-        "ruleId": f"meraki:intrusion/snort/GID/1/SID/{sid}",
-    }
 
-def _tls_decrypt_alert_event(device: dict, time, source_port: int) -> dict:
-    return {
-        "ts": _meraki_ts(time), "eventType": "TLS Decrypt Alert", "deviceMac": MX_DEVICE_MAC, "clientName": device["hostname"],
-        "clientIp": device["ip"], "srcIp": f"{device['ip']}:{source_port}", "destIp": "17.248.150.20:443", "protocol": "tcp",
-        "sourcePort": source_port, "destinationPort": 443, "message": "Connection to destination failed to be decrypted",
-        "errorCode": 0, "serverName": "gateway.icloud.com", "direction": 2, "nbarApplication": "icloud",
-    }
 
 def test_cross_source_rule_fires_on_ad_login_burst_then_meraki_alert_same_identity(clean_db):
     identities, devices, leases = generate_inventory(SEED)
@@ -406,15 +399,6 @@ def test_meraki_syslog_replay(clean_db):
     assert len({f.hostname for f in found.values()}) == 4 and all(f.hostname for f in found.values())
     assert incidents == []
 
-def _defender_process_event(device: dict, identity: dict, time, file_name: str, folder_path: str, command_line: str, report_id: int) -> dict:
-    return {
-        "Timestamp": time.isoformat(), "DeviceId": f"device-sha-{device['external_id']}", "DeviceName": f"{device['hostname']}.corp.local",
-        "ActionType": "ProcessCreated", "FileName": file_name, "FolderPath": folder_path, "SHA256": "c" * 64, "ProcessId": 7000 + report_id % 1000,
-        "ProcessCommandLine": command_line, "AccountDomain": "CORP", "AccountName": identity["username"],
-        "InitiatingProcessFileName": "explorer.exe", "InitiatingProcessFolderPath": "C:\\Windows\\explorer.exe",
-        "InitiatingProcessCommandLine": "explorer.exe", "InitiatingProcessId": 4100, "InitiatingProcessAccountName": identity["username"],
-        "ReportId": report_id,
-    }
 
 def test_cross_source_defender_meraki_replay(clean_db):
     identities, devices, leases = generate_inventory(SEED)
@@ -463,3 +447,100 @@ def test_cross_source_defender_meraki_replay(clean_db):
         {found["DEFEND-005"].id, found["XSRC-002"].id},
         {found["MERAKI-009"].id, found["XSRC-003"].id},
     ], key=min)
+
+# ---- live mode (simulator/live.py) ----
+
+LIVE_INGEST = {"ad": ingest_ad_events, "defender": ingest_defender_events, "meraki": ingest_meraki_events, "meraki_syslog": ingest_meraki_syslog_lines}
+LIVE_BAD_IP = "198.51.100.77"
+# a Tuesday, 18:00 New York: the 24h before it holds a full school day plus an evening and a night
+LIVE_NOW = datetime(2026, 12, 8, 18, 0, tzinfo=ZoneInfo("America/New_York")).astimezone(timezone.utc)
+
+def _live_setup(monkeypatch):
+    monkeypatch.setattr(live, "known_bad_ip", lambda: LIVE_BAD_IP)
+    inventory = live.live_inventory(SEED, LIVE_NOW)
+    _sync_inventory(*inventory)
+    upsert_indicator("ipv4", LIVE_BAD_IP, LIVE_NOW)
+    seed_rules()
+    return inventory
+
+def _replay_live(tagged):
+    tagged.sort(key=lambda t: t[2])
+    for source, raw_event, _ in tagged:
+        for normalized_event in LIVE_INGEST[source]([raw_event])["normalized_events"]:
+            evaluate_rules_for_event(normalized_event)
+
+def _hour_with(name: str) -> int:
+    end_hour = int(LIVE_NOW.timestamp()) // 3600
+    return next(h for h in range(end_hour - 24 * 30, end_hour) if live.scenario_for_hour(h) == name)
+
+# each scenario alone, no benign noise: it trips exactly the rules SCENARIOS says, on its own host/owner
+@pytest.mark.parametrize("name", sorted(live.SCENARIOS))
+def test_live_scenario_fires_exactly_its_rules(clean_db, monkeypatch, name):
+    inventory = _live_setup(monkeypatch)
+    hour = _hour_with(name)
+    events = live.scenario_events(hour, inventory)
+    assert set(events) == set(live.SCENARIOS[name]["sources"])
+    _replay_live([(source, e, live.event_time(source, e)) for source, batch in events.items() for e in batch])
+
+    with Session(engine) as session:
+        findings = session.exec(select(Finding)).all()
+    assert {f.rule_id for f in findings} == live.SCENARIOS[name]["rules"]
+    plan = live.scenario_plan(hour, inventory)
+    host = plan["host"]["hostname"]
+    owner_id = get_identity_by_external_id(plan["owner"]["external_id"]).id
+    assert all(f.hostname in (None, host) for f in findings)
+    assert any(f.hostname == host or f.identity_id == owner_id for f in findings)
+
+# connectors drain their backlogs independently, so one source's whole day can land before another's:
+# a cross-source incident must still form when the later leg is ingested first
+@pytest.mark.parametrize("name", ["xsrc_ad_meraki", "xsrc_defender_c2", "xsrc_meraki_dropper"])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_live_cross_source_fires_in_any_source_order(clean_db, monkeypatch, name, reverse):
+    inventory = _live_setup(monkeypatch)
+    events = live.scenario_events(_hour_with(name), inventory)
+    for source in sorted(events, reverse=reverse):
+        batch = sorted(events[source], key=lambda e: live.event_time(source, e))
+        for raw_event in batch:
+            for normalized_event in LIVE_INGEST[source]([raw_event])["normalized_events"]:
+                evaluate_rules_for_event(normalized_event)
+
+    with Session(engine) as session:
+        findings = session.exec(select(Finding)).all()
+        incidents = session.exec(select(Incident)).all()
+    assert {f.rule_id for f in findings} == live.SCENARIOS[name]["rules"]
+    xsrc = [f for f in findings if f.rule_id.startswith("XSRC-")]
+    assert len(xsrc) == 1
+    assert len(incidents) >= 1
+
+# the correctness bar for live mode: a full day of benign traffic from all four streams, interleaved the way
+# the connectors would see it, fires the scheduled scenarios' rules and nothing else
+def test_live_stream_24h_fires_only_scheduled_scenarios(clean_db, monkeypatch):
+    inventory = _live_setup(monkeypatch)
+    window_start = LIVE_NOW - timedelta(hours=24)
+    now_minute = int(LIVE_NOW.timestamp()) // 60
+
+    tagged = [(source, e, live.event_time(source, e)) for source in live.SOURCES
+              for minute in range(now_minute - 1440, now_minute) for e in live.events_for_minute(source, minute, inventory)]
+
+    expected, scheduled = set(), []
+    for hour in range(now_minute // 60 - 36, now_minute // 60 + 1):
+        plan = live.scenario_plan(hour, inventory)
+        if not plan:
+            continue
+        times = [live.event_time(s, e) for s, batch in live.scenario_events(hour, inventory).items() for e in batch]
+        inside = [t for t in times if window_start <= t < LIVE_NOW]
+        if not inside:
+            continue
+        # a scenario cut in half by the window edge would make the expected set a guess
+        assert len(inside) == len(times), plan["name"]
+        expected |= live.SCENARIOS[plan["name"]]["rules"]
+        scheduled.append(plan["name"])
+
+    assert len(set(scheduled)) >= 6
+    assert {"xsrc_ad_meraki", "xsrc_defender_c2", "xsrc_meraki_dropper", "ad_long_session"} <= set(scheduled)
+
+    _replay_live(tagged)
+
+    with Session(engine) as session:
+        findings = session.exec(select(Finding)).all()
+    assert {f.rule_id for f in findings} == expected

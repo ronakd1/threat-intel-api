@@ -78,9 +78,11 @@ def test_injectors_use_different_hosts():
     hosts.add(normalize_meraki_syslog_line(_injected(lines, inject_known_bad_ip_scenario(lines, 42, identities, devices, at_index=100, bad_ip="198.51.100.77"))[0])["src_ip"])
     assert len(hosts) == 4
 
-def test_simulator_syslog_endpoint_pages_lines():
+def test_simulator_syslog_endpoint_pages_lines(monkeypatch):
     from fastapi.testclient import TestClient
+    import simulator.main
     from simulator.main import app, MERAKI_SYSLOG_LINES
+    monkeypatch.setattr(simulator.main, "SIMULATOR_MODE", "replay")
     client = TestClient(app)
     first = client.get("/sim/meraki/syslog", params={"limit": 5}).json()
     assert first == {"lines": MERAKI_SYSLOG_LINES[:5], "next_cursor": "5"}

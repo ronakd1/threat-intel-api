@@ -6,6 +6,7 @@ import { detectIndicatorType } from "../lib/detectIndicatorType"
 import { buildIntelNarrative } from "../lib/buildIntelNarrative"
 import { getIndicatorFindings, listIndicators, type IndicatorFindingOut, type IndicatorOut } from "../api/indicators"
 import { listSources } from "../api/sources"
+import { useNow } from "../lib/relativeTime"
 
 type PillType = "ipv4" | "domain" | "url" | "hash"
 
@@ -20,8 +21,8 @@ function pillTypeFor(detected: string): PillType {
   return detected === "ipv6" ? "ipv4" : (detected as PillType)
 }
 
-function relativeTime(iso: string) {
-  const mins = Math.round((Date.now() - new Date(iso).getTime()) / 60000)
+function relativeTime(iso: string, now: number) {
+  const mins = Math.round((now - new Date(iso).getTime()) / 60000)
   if (mins < 60) return `${Math.max(mins, 1)}m ago`
   const hours = Math.round(mins / 60)
   if (hours < 24) return `${hours}h ago`
@@ -36,18 +37,16 @@ function RadarItem({ index, narrative, timestamp }: { index: number; narrative: 
           <span className="text-[#6b7c77] text-[10px]">{String(index).padStart(2, "0")}</span>
           <span className="bg-[#f4f7f5] text-[#142925] text-[10px] font-medium rounded-[4px] px-[7px] h-[22px] flex items-center">{narrative.category}</span>
         </div>
-        <span className="text-[10px] text-[#6b7c77]">Sample bulletin &middot; {timestamp}</span>
+        <span className="text-[10px] text-[#6b7c77]">From your feeds &middot; {timestamp}</span>
       </div>
       <p className="text-[15px] font-semibold text-[#142925]">{narrative.headline}</p>
-      <div className="flex items-center justify-between">
-        <p className="text-[11px] text-[#6b7c77]">{narrative.excerpt}</p>
-        <span className="text-[10px] font-medium text-[#147d60] whitespace-nowrap ml-4">Read briefing &#8599;</span>
-      </div>
+      <p className="text-[11px] text-[#6b7c77]">{narrative.excerpt}</p>
     </div>
   )
 }
 
 export function IntelligencePage() {
+  const now = useNow(60_000)
   const [query, setQuery] = useState("")
   const [override, setOverride] = useState<PillType | null>(null)
 
@@ -79,7 +78,7 @@ export function IntelligencePage() {
 
   const recentSources = (sourcesQuery.data ?? []).filter((s) => {
     if (!s.last_success_at) return false
-    return Date.now() - new Date(s.last_success_at).getTime() < 24 * 60 * 60 * 1000
+    return now - new Date(s.last_success_at).getTime() < 24 * 60 * 60 * 1000
   })
 
   const findings = findingsQuery.data ?? []
@@ -140,7 +139,7 @@ export function IntelligencePage() {
                       <span className="bg-[#2c604d] text-[#dff8e9] text-[10px] font-medium rounded-[4px] px-[7px] h-[22px] flex items-center">HIGH RELEVANCE</span>
                       <span className="text-[#abd0bc] text-[10px] font-medium">{buildIntelNarrative(top).category}</span>
                     </div>
-                    <span className="text-[#abd0bc] text-[10px]">Sample bulletin &middot; {relativeTime(top.last_seen)}</span>
+                    <span className="text-[#abd0bc] text-[10px]">From your feeds &middot; {relativeTime(top.last_seen, now)}</span>
                   </div>
                   <p className="text-[22px] font-semibold text-white leading-snug">{buildIntelNarrative(top).headline}</p>
                   <p className="text-[12px] text-[#bfd5c9]">{buildIntelNarrative(top).excerpt}</p>
@@ -158,7 +157,7 @@ export function IntelligencePage() {
                 <>
                   <h3 className="text-[13px] font-semibold text-[#142925]">More on your radar</h3>
                   {rest.map((finding: IndicatorFindingOut, i: number) => (
-                    <RadarItem key={finding.id} index={i + 2} narrative={buildIntelNarrative(finding)} timestamp={relativeTime(finding.last_seen)} />
+                    <RadarItem key={finding.id} index={i + 2} narrative={buildIntelNarrative(finding)} timestamp={relativeTime(finding.last_seen, now)} />
                   ))}
                 </>
               )}
@@ -174,7 +173,7 @@ export function IntelligencePage() {
               <h2 className="text-[16px] font-semibold text-[#142925]">Search results</h2>
               {searchQuery.data && searchQuery.data.length === 0 && <p className="text-[12px] text-[#6b7c77]">No matches found.</p>}
               {searchQuery.data?.map((indicator: IndicatorOut, i: number) => (
-                <RadarItem key={indicator.id} index={i + 1} narrative={buildIntelNarrative(indicator)} timestamp={relativeTime(indicator.last_seen)} />
+                <RadarItem key={indicator.id} index={i + 1} narrative={buildIntelNarrative(indicator)} timestamp={relativeTime(indicator.last_seen, now)} />
               ))}
             </>
           )}
@@ -192,7 +191,7 @@ export function IntelligencePage() {
               <div key={`finding-${finding.id}`} className="border-t border-[#e1e8e4] pt-3 first:border-t-0 first:pt-0">
                 <div className="text-[9px] font-semibold text-[#6b7c77] mb-1">NEW INDICATOR</div>
                 <p className="text-[12px] text-[#142925] leading-snug">New indicator: {finding.canonical_value}</p>
-                <p className="text-[10px] text-[#6b7c77] mt-1">{relativeTime(finding.last_seen)}</p>
+                <p className="text-[10px] text-[#6b7c77] mt-1">{relativeTime(finding.last_seen, now)}</p>
               </div>
             ))}
             {recentSources.map((source) => (

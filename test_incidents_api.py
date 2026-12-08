@@ -40,6 +40,28 @@ def _make_incident_with_finding(status="open"):
         session.commit()
         return incident.id
 
+def _link_finding(incident_id: int, severity: str):
+    with Session(engine) as session:
+        finding = Finding(rule_id="AUTH-001", rule_version=1, severity=severity, evidence_event_ids=[2], explanation="x", occurred_at=datetime.now(timezone.utc))
+        session.add(finding)
+        session.commit()
+        session.refresh(finding)
+        session.add(IncidentFinding(incident_id=incident_id, finding_id=finding.id))
+        session.commit()
+
+# nothing ever wrote incident.risk_score, so every incident rendered "Low": the badge comes from its worst alert
+def test_incident_severity_is_its_most_severe_finding(clean_db):
+    incident_id = _make_incident_with_finding()
+    _link_finding(incident_id, "high")
+    quiet_id = _make_incident_with_finding()
+    headers = register_and_login("inc_sev1")
+
+    listed = {i["id"]: i["severity"] for i in client.get("/incidents", headers=headers).json()}
+    assert listed == {incident_id: "high", quiet_id: "medium"}
+    assert client.get(f"/incidents/{incident_id}", headers=headers).json()["incident"]["severity"] == "high"
+    patched = client.patch(f"/incidents/{quiet_id}", headers=headers, json={"status": "investigating"}).json()
+    assert patched["severity"] == "medium"
+
 def test_get_incidents_filters_by_status(clean_db):
     _make_incident_with_finding(status="open")
     _make_incident_with_finding(status="resolved")

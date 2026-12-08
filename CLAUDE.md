@@ -38,7 +38,22 @@ Each integration's telemetry must be shaped byte-for-byte like the real vendor f
 
 Still open on incidents: no rule yet ties one identity across all three sources (AD + Defender + Meraki); existing `XSRC-*` rules each link two.
 
-**Homepage overview** (partly built — only the enabled-rule count is live. The connector cards, their "last output" text and their toggles are hardcoded in `HomePage.tsx`'s `CONNECTORS` list, and the toggles only display state. `CoverageMap` draws a static, illustrative dot map from `frontend/src/lib/coverageMapData.ts`, not computed from feed data). The target is platform-wide status — which connectors/tools are running, last output received per tool, enable/disable toggles per tool, and a geographic map of **threat-intel feed coverage density** (how well the five IOC feeds cover a region — e.g. dark green for well-covered like the U.S., lighter toward gray for sparser coverage like the UK). This is feed coverage, not attack-origin heatmapping.
+**Homepage overview** (built; every number is live and refetches every 15 s, `LIVE_REFETCH_MS` in `frontend/src/lib/live.ts`). It shows:
+- **Connector rows** from `GET /connectors`: one per stream (`ad`, `defender`, `meraki`, `meraki_syslog`), with health and last output. Admins get a working enable/disable switch (`PATCH /connectors/{source}`, audited as `connector.toggled`); a disabled connector's poll task returns `{"skipped": "disabled"}`. Each poll, and the sysmon adapter, holds a Redis single-flight lock (`tasks.single_flight`, 15 min TTL, keyed by DB name), so a run beat fires while the previous one is still going returns `{"skipped": "already running"}`.
+- **Health per connector**: healthy = no consecutive failures and a successful poll within 3 minutes; degraded otherwise; disabled when switched off. Lag is read from the `minute:index` cursor.
+- **Ingestion bars** from `GET /stats/ingestion?hours=24|168`.
+- **"Alerts to triage"** = findings in `open` or `acknowledged`.
+- **Coverage map**: `CoverageMap` shades a Natural Earth land grid (`frontend/src/lib/coverageGrid.ts`, generated once by `frontend/scripts/build-coverage-grid.mjs`) by the quartile of each country's IP-indicator count from `GET /indicators/coverage`. Countries come from `Indicator.country`, set at upsert by `geoip.py` from the DB-IP Country Lite CSV.
+  - Setup: run `python fetch_geoip_data.py`. It writes the gitignored `data/dbip-country-lite.csv` and backfills countries for indicators already in the DB. Running workers pick the file up without a restart, and an indicator still missing a country gets one the next time a feed reports it.
+  - The data is CC BY 4.0: keep the `IP geolocation by DB-IP` attribution in the UI.
+  - Without the CSV, countries stay `None` and the map renders unshaded.
+  - This is feed coverage, not attack-origin heatmapping.
+
+**Alert triage**: findings carry `status`, one of `open`, `acknowledged`, `resolved` or `false_positive`, plus `assigned_user_id`. Analysts triage them on `/findings` (`AlertsPage`) via `PATCH /findings/{id}`; any closed or acknowledged alert can be reopened. Each row expands to the alert's details: why it fired, user (`FindingOut.username`), host, its incident (`FindingOut.incident_id`, the earliest if several), and its evidence events, each expanding to fields + raw log via the shared `EvidenceTable`/`EventDetail` components that the incident view also uses. Changes are audited as `finding.status_changed` and `finding.reassigned`. An incident's `severity` in the API is its worst linked finding's severity (`Incident.risk_score` is never written). Resolving an incident resolves its linked findings that are still open or acknowledged; a `false_positive` keeps its verdict. `GET /findings` defaults to `unlinked=true` (the incident queue's loose alerts).
+
+**Retention**: `tasks.prune_events` runs hourly (an interval, since beat never catches up a missed crontab) and deletes, in one SQL statement, normalized events older than `EVENT_RETENTION_DAYS` (default 7), plus their raw `security_events` unless a TIP `Match` references one. Findings, incidents and audit logs are never deleted. The incident view shows a pruned evidence id as "Event no longer retained".
+
+**Org identity**: `GET /config` serves `ORG_NAME` (default `Northwood High`) and `SIMULATED_ENVIRONMENT` (default `true`). The sidebar shows the org and the "SIMULATED DATA" footer only when simulated.
 
 **Correctness bar when scaling rules**: realistic benign noise must stay clean *and* every rule must still fire on the cases it's meant to catch — don't let rule count growth silently create false positives or false negatives. Verify with the `test_soc_e2e.py` pattern: seed a large realistic benign stream, inject a known scenario, run the full rule batch, assert both that the known scenario fires and that nothing else does. A past full-branch review of the AD-only slice caught exactly this bug class (cross-category false matches, NULL-group conflation, a count-threshold rule re-firing) via this kind of large seeded replay, not unit tests or code review alone — The pattern is in place for every source: `test_soc_e2e.py` has AD, Defender, Meraki security-event, Meraki syslog, AD→Meraki cross-source, and Defender→Meraki cross-source replays, each asserting the exact set of rule IDs that fire. Any new rule needs a scenario in the matching replay, and `count_threshold` rules also need a one-below-threshold test and a no-re-fire test.
 
@@ -68,7 +83,22 @@ alembic revision --autogenerate -m "description"
 
 Required env vars (`.env`, not committed): `JWT_SECRET_KEY` (app raises at import time if missing), `CLIENT_API_KEY`, `ABUSEIPDB_API_KEY`, `THREATFOX_API_KEY`. `DATABASE_URL` and `REDIS_URL` default to the local compose values if unset; `URLHAUS_API_KEY` defaults to `THREATFOX_API_KEY`, and `SIMULATOR_URL`/`MERAKI_ORG_ID`/the `*_REFRESH_MINUTES` intervals all have defaults in `config.py`.
 
-Tests hit a real Postgres database (no mocking the DB — see `conftest.py`'s `clean_db` fixture, which truncates all tables): make sure `docker compose up -d postgres` and `alembic upgrade head` have run first.
+Other optional env vars, all with defaults:
+- `ORG_NAME`
+- `SIMULATED_ENVIRONMENT`
+- `EVENT_RETENTION_DAYS` (7)
+- `GEOIP_CSV_PATH` (`data/dbip-country-lite.csv`)
+- `TEST_DATABASE_URL`
+- For the simulator: `SIMULATOR_MODE` (`live`, or `replay`) and `SIMULATOR_TZ` (`America/New_York`)
+
+Tests hit a real Postgres database (no mocking the DB — see `conftest.py`'s `clean_db` fixture, which truncates all tables, users included).
+- **They run against a separate `tip_test` database, never the dev `tip` one.** `conftest.py` points `DATABASE_URL` at `TEST_DATABASE_URL` (default `.../tip_test`) before anything imports `database`, and `clean_db` refuses to truncate a database whose name doesn't end in `_test`.
+- One-time setup:
+  - `docker compose exec -T postgres createdb -U tip tip_test`
+  - `DATABASE_URL=postgresql+psycopg://tip:local_dev_password@localhost:5432/tip_test alembic upgrade head`
+- Every new migration must be applied to both databases.
+- Don't run two DB-backed pytest processes at once: they truncate each other's data.
+- From a git worktree, pass `-p threat-intel-api` to `docker compose` so it reuses the main checkout's containers.
 
 ```bash
 pytest                          # full suite (~400 tests, ~10 min, mostly the e2e replays)
@@ -94,13 +124,24 @@ npx vitest run src/pages/DetectPage.test.tsx   # one file (run from frontend/)
 
 **TIP data flow**: feed connector (in `main.py`, e.g. `fetch_threatfox_iocs`/`ingest_threatfox_iocs`) → `normalization.py` → `database.py` upserts `Indicator`/`Observation` → `scoring.py` computes risk → exposed via `/indicators*` routes. Celery Beat (`celery_app.py` `beat_schedule`) polls each feed on its own interval (`tasks.py`). Beat also runs `tasks.run_sysmon_adapter`, which reads the local Linux Sysmon journal via `journalctl` (cursor in `.sysmon_cursor`) and POSTs network-connection events to the main API's `/events`. It is separate from the simulated SOC pipeline.
 
-**SOC data flow**: `simulator/` (a separate FastAPI app, run standalone on port 8001) generates deterministic synthetic telemetry (`simulator/inventory.py` builds identities/devices/DHCP leases from a seed; `ad_events.py`, `defender_events.py`, `meraki_events.py`, `meraki_syslog.py` each generate a benign stream + `inject_*_scenario` functions) → `connectors.py` (`ADConnector`, `DefenderConnector`, `MerakiConnector`, `MerakiSyslogConnector`, each polled by a `tasks.poll_*` celery-beat task with its cursor in `ConnectorState`) fetches and calls the matching `normalize_*` in `normalization.py` → `database.insert_normalized_event` → `rule_engine.evaluate_rules_for_event` runs every enabled `Rule` against the event → matching rules call `database.insert_finding`, and a `sequence`-kind rule additionally calls `create_or_update_incident` to group findings. Rules are DB rows (`rules_seed.py` seeds 62 of them via `seed_rules`, each with a `RuleDeployment` per source), not Python — each has `selections` (field-match criteria) and a `condition` dict with one of 4 kinds: `match` (single event), `count_threshold` (N matching events in a window, won't re-fire on an already-covered window), `sequence` (this rule's pattern following an earlier rule's finding — the mechanism that creates incidents), `duration` (time elapsed between a start and end event pair exceeds a threshold).
+**Simulator modes**: `SIMULATOR_MODE=live` is the default.
+- **Live mode** (`simulator/live.py`) generates each minute's events up to the wall clock, deterministic per `(seed, source, minute)`.
+  - Rates: Poisson counts on a school-day profile in `SIMULATOR_TZ`, from `PEAK_RATES` of 1 / 1.5 / 0.5 / 20 events per minute for AD / Defender / Meraki / syslog. These rates are bounded by benign-noise rule thresholds: raise them only after re-running the live 24h replay.
+  - Cursors: `"minute:index"`. The first poll backfills 24 h, a cursor older than 24 h is clamped, and connectors fetch `PAGE_SIZE` 500 per poll.
+  - Scenarios: one of the 15 `SCENARIOS` (each listing the exact rule IDs it fires) is scheduled per hour with probability 0.6, rotating across workstations. Benign traffic avoids the scenario's host and identity in a quiet window around it. `syslog_known_bad_ip` needs a TIP indicator, so it is skipped until a feed has run.
+- **Replay mode** (`SIMULATOR_MODE=replay`) serves the old fixed 2026 batches that the replay tests use.
+- Live correctness is pinned by `test_soc_e2e.py::test_live_scenario_fires_exactly_its_rules` (per scenario) and `test_live_stream_24h_fires_only_scheduled_scenarios` (about 15k events, about 10 min).
 
-**Data model** (`models.py`, SQLModel): TIP side is `Source`/`Indicator`/`Observation`/`SecurityEvent`/`Match`/`Alert`/`Relationship`; SOC side is `Identity`/`Device`/`DHCPLease`/`NormalizedEvent`/`ConnectorState`/`Rule`/`Finding`/`Incident`/`IncidentFinding`/`RuleDeployment`. `User` holds login accounts and roles. `AuditLog` is shared, append-only, and records alert status/assignment changes.
+**SOC data flow**: `simulator/` (a separate FastAPI app, run standalone on port 8001) generates deterministic synthetic telemetry (`simulator/inventory.py` builds identities/devices/DHCP leases from a seed; `ad_events.py`, `defender_events.py`, `meraki_events.py`, `meraki_syslog.py` each generate a benign stream + `inject_*_scenario` functions) → `connectors.py` (`ADConnector`, `DefenderConnector`, `MerakiConnector`, `MerakiSyslogConnector`, each polled by a `tasks.poll_*` celery-beat task with its cursor in `ConnectorState`) fetches and calls the matching `normalize_*` in `normalization.py` → `database.insert_normalized_event` → `rule_engine.evaluate_rules_for_event` runs every enabled `Rule` against the event → matching rules call `database.insert_finding`, and a `sequence`-kind rule additionally calls `create_or_update_incident` to group findings. Rules are DB rows (`rules_seed.py` seeds 62 of them via `seed_rules`, each with a `RuleDeployment` per source), not Python — each has `selections` (field-match criteria) and a `condition` dict with one of 4 kinds: `match` (single event), `count_threshold` (N matching events in a window, won't re-fire on an already-covered window), `sequence` (this rule's pattern following an earlier rule's finding — the mechanism that creates incidents; because connectors drain backlogs independently, when the earlier finding lands `rule_engine._fire_sequences_after` also looks forward over the window for matching events already stored, and neither path fires twice for one event), `duration` (time elapsed between a start and end event pair exceeds a threshold).
 
-**RBAC**: three roles, viewer < analyst < admin, enforced per-route via `require_role(minimum_role)` in `main.py` (`ROLE_RANKS` ordering). Mutating rule/rule-deployment endpoints require `admin`; most reads require `analyst`; indicator/source/stats reads allow `viewer`.
+**Data model** (`models.py`, SQLModel): TIP side is `Source`/`Indicator`/`Observation`/`SecurityEvent`/`Match`/`Alert`/`Relationship`; SOC side is `Identity`/`Device`/`DHCPLease`/`NormalizedEvent`/`ConnectorState`/`Rule`/`Finding`/`Incident`/`IncidentFinding`/`RuleDeployment`. `User` holds login accounts and roles; `/register` defaults new users to `analyst`. `AuditLog` is shared and append-only. It records status and assignment changes on alerts, incidents and findings, plus connector toggles.
 
-**Frontend routes** (`frontend/src/App.tsx`): `/home`, `/intelligence`, `/detect`, `/alerts` (→ `InvestigatePage`), `/events` (→ `LogsPage`), `/indicators`, `/indicators/:id`, `/sources`, all behind `ProtectedRoute` + `Layout`; `/login` is the only public route. API calls live in `frontend/src/api/*.ts`, one file per resource.
+**RBAC**: three roles, viewer < analyst < admin, enforced per-route via `require_role(minimum_role)` in `main.py` (`ROLE_RANKS` ordering).
+- `admin`: mutating rule/rule-deployment endpoints and `PATCH /connectors/*`.
+- `analyst`: most reads (`/connectors`, `/stats/ingestion` and `/findings` among them) and finding triage.
+- `viewer`: indicator/source/stats reads, `/indicators/coverage` and `/config`.
+
+**Frontend routes** (`frontend/src/App.tsx`): `/home`, `/intelligence`, `/detect`, `/alerts` (→ `InvestigatePage`, the incident workspace; `?incident=<id>` opens one), `/findings` (→ `AlertsPage`, alert triage), `/events` (→ `LogsPage`; `?q=` filters by hostname or username), `/indicators` (`?q=` searches), `/indicators/:id`, `/sources`. All are behind `ProtectedRoute` + `Layout`; `/login` is the only public route. The topbar search sends IPs, URLs, hashes and dotted domains to `/indicators?q=` and bare host or user names to `/events?q=`. The topbar bell counts unresolved incidents first seen since its last click. API calls live in `frontend/src/api/*.ts`, one file per resource.
 
 ## Code style
 

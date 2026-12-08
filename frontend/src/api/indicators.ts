@@ -55,3 +55,11 @@ export const getIndicatorFindings = (sort: "risk" | "new", sinceHours: number, l
   })
   return apiFetch<IndicatorFindingOut[]>(`/indicators/findings?${params.toString()}`)
 }
+
+export type CoverageOut = {
+  countries: Record<string, number>
+  ip_indicators: number
+  geolocated: number
+}
+
+export const getCoverage = () => apiFetch<CoverageOut>("/indicators/coverage")

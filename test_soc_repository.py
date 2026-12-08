@@ -319,8 +319,14 @@ def test_update_incident_assignee_raises_on_missing_incident(clean_db):
 
 def test_update_incident_assignee_accepts_none_to_unassign(clean_db):
     from database import update_incident_assignee
+    from models import User
+    # clean_db truncates users, so the assignee has to exist in this test
     with Session(engine) as session:
-        incident = Incident(title="x", first_seen=datetime.now(timezone.utc), last_seen=datetime.now(timezone.utc), assigned_user_id=5)
+        user = User(username="assignee", email="assignee@example.com", hashed_password="x")
+        session.add(user)
+        session.commit()
+        session.refresh(user)
+        incident = Incident(title="x", first_seen=datetime.now(timezone.utc), last_seen=datetime.now(timezone.utc), assigned_user_id=user.id)
         session.add(incident)
         session.commit()
         session.refresh(incident)

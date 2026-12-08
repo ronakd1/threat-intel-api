@@ -1,27 +1,31 @@
 import { useMemo, useState } from "react"
+import { Link, useSearchParams } from "react-router-dom"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   listIncidents,
-  listUnlinkedFindings,
   getIncident,
   updateIncident,
-  type FindingOut,
   type IncidentOut,
 } from "../api/incidents"
+import { listFindings, type FindingOut } from "../api/findings"
 import { listUsers } from "../api/users"
-import { listEvents } from "../api/events"
-import { severityBadge, severityFromRiskScore, normalizeSeverity } from "../lib/severity"
+import { EvidenceTable } from "../components/EvidenceTable"
+import { fetchEvidence } from "../lib/evidence"
+import { severityBadge, normalizeSeverity } from "../lib/severity"
+import { LIVE_REFETCH_MS } from "../lib/live"
 
 type Selected = { kind: "incident"; id: number } | { kind: "finding"; id: number } | null
 type StatusFilter = "open" | "resolved" | "all"
-type Tab = "investigation" | "alerts" | "events" | "notes"
+type Tab = "investigation" | "alerts" | "events"
+
+const UNLINKED_FILTERS = { status: ["open" as const, "acknowledged" as const], unlinked: true, limit: 20 }
 
 function formatTime(iso: string) {
   return new Date(iso).toLocaleString(undefined, { hour: "2-digit", minute: "2-digit", month: "short", day: "numeric" })
 }
 
 function QueueCard({ incident, selected, onSelect }: { incident: IncidentOut; selected: boolean; onSelect: () => void }) {
-  const badge = severityBadge(severityFromRiskScore(incident.risk_score))
+  const badge = severityBadge(normalizeSeverity(incident.severity))
   return (
     <button
       type="button"
@@ -56,7 +60,7 @@ function FindingCard({ finding, selected, onSelect }: { finding: FindingOut; sel
         <span className={`${badge.bg} ${badge.text} text-[10px] font-medium rounded-[4px] px-[7px] h-[22px] flex items-center`}>{badge.label}</span>
       </div>
       <p className="text-[13px] font-semibold text-[#142925] leading-snug">{finding.explanation}</p>
-      <p className="text-[10px] text-[#6b7c77]">unlinked finding · {formatTime(finding.occurred_at)}</p>
+      <p className="text-[10px] text-[#6b7c77]">unlinked alert · {finding.status} · {formatTime(finding.occurred_at)}</p>
     </button>
   )
 }
@@ -66,23 +70,22 @@ function IncidentDetail({ incidentId }: { incidentId: number }) {
   const [assigneeId, setAssigneeId] = useState<string>("")
   const [actionError, setActionError] = useState<string | null>(null)
   const [tab, setTab] = useState<Tab>("investigation")
-  const { data } = useQuery({ queryKey: ["incident", incidentId], queryFn: () => getIncident(incidentId) })
+  const { data } = useQuery({ queryKey: ["incident", incidentId], queryFn: () => getIncident(incidentId), refetchInterval: LIVE_REFETCH_MS })
   const { data: users } = useQuery({ queryKey: ["users"], queryFn: listUsers })
 
   const evidenceIds = useMemo(
-    () => Array.from(new Set((data?.findings ?? []).flatMap((f) => f.evidence_event_ids))),
+    () => Array.from(new Set((data?.findings ?? []).flatMap((f) => f.evidence_event_ids))).sort((a, b) => a - b),
     [data]
   )
-  const { data: recentEvents } = useQuery({
-    queryKey: ["events", "recent-window"],
-    queryFn: () => listEvents({ limit: 500 }),
+  const { data: evidenceEvents } = useQuery({
+    queryKey: ["events", "evidence", evidenceIds],
+    queryFn: () => fetchEvidence(evidenceIds),
     enabled: evidenceIds.length > 0,
   })
-  const evidenceEvents = (recentEvents ?? []).filter((e) => evidenceIds.includes(e.id))
 
   if (!data) return null
   const { incident, findings } = data
-  const badge = severityBadge(severityFromRiskScore(incident.risk_score))
+  const badge = severityBadge(normalizeSeverity(incident.severity))
   const first = findings[0]
 
   async function handleClose() {
@@ -162,7 +165,6 @@ function IncidentDetail({ incidentId }: { incidentId: number }) {
           ["investigation", "Investigation"],
           ["alerts", `Alerts  ${findings.length}`],
           ["events", `Events  ${evidenceIds.length}`],
-          ["notes", "Activity & notes"],
         ] as [Tab, string][]).map(([key, label]) => (
           <button
             key={key}
@@ -207,29 +209,10 @@ function IncidentDetail({ incidentId }: { incidentId: number }) {
             </div>
           </div>
 
-          {evidenceEvents.length > 0 && (
+          {evidenceEvents && evidenceIds.length > 0 && (
             <div>
               <h3 className="text-[12px] font-semibold text-[#142925] mb-2">Supporting evidence</h3>
-              <table className="w-full text-[10px]">
-                <thead>
-                  <tr className="text-[#6b7c77] text-left">
-                    <th className="font-normal pb-1.5">TIME (UTC)</th>
-                    <th className="font-normal pb-1.5">EVENT</th>
-                    <th className="font-normal pb-1.5">ACTIVITY</th>
-                    <th className="font-normal pb-1.5">OUTCOME</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {evidenceEvents.map((e) => (
-                    <tr key={e.id} className="border-t border-[#e1e8e4]">
-                      <td className="py-1.5 text-[#142925]">{new Date(e.event_time).toLocaleTimeString()}</td>
-                      <td className="py-1.5 text-[#142925]">{e.action}</td>
-                      <td className="py-1.5 text-[#142925]">{e.category} &middot; {e.hostname ?? e.src_ip ?? ""}</td>
-                      <td className={`py-1.5 ${e.outcome === "success" ? "text-[#147d60]" : "text-[#ae4e2b]"}`}>{e.outcome}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+              <EvidenceTable ids={evidenceIds} events={evidenceEvents} />
             </div>
           )}
         </div>
@@ -252,30 +235,7 @@ function IncidentDetail({ incidentId }: { incidentId: number }) {
         </div>
       )}
 
-      {tab === "events" && (
-        <table className="w-full text-[10px]">
-          <thead>
-            <tr className="text-[#6b7c77] text-left">
-              <th className="font-normal pb-1.5">TIME (UTC)</th>
-              <th className="font-normal pb-1.5">EVENT</th>
-              <th className="font-normal pb-1.5">ACTIVITY</th>
-              <th className="font-normal pb-1.5">OUTCOME</th>
-            </tr>
-          </thead>
-          <tbody>
-            {evidenceEvents.map((e) => (
-              <tr key={e.id} className="border-t border-[#e1e8e4]">
-                <td className="py-1.5 text-[#142925]">{new Date(e.event_time).toLocaleTimeString()}</td>
-                <td className="py-1.5 text-[#142925]">{e.action}</td>
-                <td className="py-1.5 text-[#142925]">{e.category} &middot; {e.hostname ?? e.src_ip ?? ""}</td>
-                <td className={`py-1.5 ${e.outcome === "success" ? "text-[#147d60]" : "text-[#ae4e2b]"}`}>{e.outcome}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-
-      {tab === "notes" && <p className="text-[12px] text-[#6b7c77]">No activity notes yet.</p>}
+      {tab === "events" && (evidenceEvents ? <EvidenceTable ids={evidenceIds} events={evidenceEvents} /> : <p className="text-[12px] text-[#6b7c77]">Loading evidence…</p>)}
     </div>
   )
 }
@@ -295,17 +255,21 @@ function FindingDetail({ finding }: { finding: FindingOut }) {
 }
 
 export function InvestigatePage() {
-  const [selected, setSelected] = useState<Selected>(null)
+  const [searchParams] = useSearchParams()
+  const linkedIncident = Number(searchParams.get("incident"))
+  const [selected, setSelected] = useState<Selected>(linkedIncident > 0 ? { kind: "incident", id: linkedIncident } : null)
   const [search, setSearch] = useState("")
   const [status, setStatus] = useState<StatusFilter>("open")
 
   const { data: incidents, error: incidentsError, isPending: incidentsPending } = useQuery({
     queryKey: ["incidents"],
     queryFn: () => listIncidents(),
+    refetchInterval: LIVE_REFETCH_MS,
   })
   const { data: findings, isPending: findingsPending } = useQuery({
-    queryKey: ["unlinked-findings"],
-    queryFn: () => listUnlinkedFindings(),
+    queryKey: ["findings", UNLINKED_FILTERS],
+    queryFn: () => listFindings(UNLINKED_FILTERS),
+    refetchInterval: LIVE_REFETCH_MS,
   })
 
   const selectedFinding = selected?.kind === "finding" ? (findings ?? []).find((f) => f.id === selected.id) : undefined
@@ -333,7 +297,9 @@ export function InvestigatePage() {
           <h1 className="text-[27px] font-semibold text-[#142925]">Incident workspace</h1>
           <p className="text-[12px] text-[#6b7c77]">Triage, connect the evidence, and move investigations forward.</p>
         </div>
-        <button className="bg-[#147d60] text-white rounded-[6px] px-3.5 py-2 text-[11px] font-medium">Create incident</button>
+        <Link to="/findings" className="border border-[#e1e8e4] bg-white rounded-[6px] px-3.5 py-2 text-[11px] font-medium text-[#142925]">
+          Triage alerts &rarr;
+        </Link>
       </div>
 
       <div className="flex items-center justify-between mb-[20px]">
@@ -354,7 +320,9 @@ export function InvestigatePage() {
             <option value="all">Status: All</option>
           </select>
         </div>
-        <span className="text-[10px] text-[#6b7c77]">{filteredIncidents.length} open incidents &middot; Updated just now</span>
+        <span className="text-[10px] text-[#6b7c77]">
+          {filteredIncidents.length} {status === "all" ? "" : `${status} `}incident{filteredIncidents.length === 1 ? "" : "s"} &middot; refreshes every {LIVE_REFETCH_MS / 1000}s
+        </span>
       </div>
 
       <div className="flex gap-[20px] items-start">
@@ -387,7 +355,7 @@ export function InvestigatePage() {
             <p className="text-[11px] text-[#6b7c77] leading-relaxed">
               Events &rarr; Alerts &rarr; Incidents. Correlated activity is grouped by identity, so evidence stays connected.
             </p>
-            <p className="text-[10px] text-[#147d60] font-medium">Current telemetry: Active Directory</p>
+            <Link to="/findings" className="text-[10px] text-[#147d60] font-medium">Loose alerts above are the newest 20 to triage &rarr; all alerts</Link>
           </div>
         </div>
 

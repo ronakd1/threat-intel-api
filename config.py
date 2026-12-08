@@ -40,3 +40,9 @@ if not SECRET_KEY:
     raise RuntimeError("JWT_SECRET_KEY is missing")
 
 MERAKI_ORG_ID = os.getenv("MERAKI_ORG_ID", "549236")
+
+ORG_NAME = os.getenv("ORG_NAME", "Northwood High")
+# true while connectors read the simulator rather than real vendor APIs
+SIMULATED_ENVIRONMENT = os.getenv("SIMULATED_ENVIRONMENT", "true").lower() == "true"
+EVENT_RETENTION_DAYS = int(os.getenv("EVENT_RETENTION_DAYS", "7"))
+GEOIP_CSV_PATH = os.getenv("GEOIP_CSV_PATH", "data/dbip-country-lite.csv")

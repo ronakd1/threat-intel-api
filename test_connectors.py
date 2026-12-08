@@ -370,14 +370,14 @@ def test_meraki_connector_reads_next_cursor_from_link_header():
     assert batch == {"events": [_ids_alert_event()], "next_cursor": "100"}
     url = get.call_args.args[0]
     assert url.endswith("/sim/meraki/api/v1/organizations/549236/appliance/security/events")
-    assert get.call_args.kwargs["params"] == {"perPage": 100, "startingAfter": "0"}
+    assert get.call_args.kwargs["params"] == {"perPage": 500, "startingAfter": "0"}
 
 def test_meraki_connector_has_no_next_cursor_without_link_header():
     from connectors import MerakiConnector
     with patch("connectors.requests.get", return_value=_link_response([])) as get:
         batch = MerakiConnector().fetch(None)
     assert batch == {"events": [], "next_cursor": None}
-    assert get.call_args.kwargs["params"] == {"perPage": 100}
+    assert get.call_args.kwargs["params"] == {"perPage": 500}
 
 SYSLOG_FW_LINE = "<134>1 1767268804.223456789 mx-edge firewall src=10.10.20.15 dst=198.51.100.77 mac=11:22:33:44:55:66 protocol=tcp sport=51544 dport=443 pattern: allow all"
 SYSLOG_URL_LINE = "<134>1 1767268805.323456789 mx-edge urls src=10.10.20.15:52345 dst=142.250.72.14:443 mac=11:22:33:44:55:66 request: GET https://classroom.google.com/"
@@ -431,4 +431,4 @@ def test_meraki_syslog_connector_fetches_lines():
     with patch("connectors.requests.get", return_value=response) as get:
         batch = MerakiSyslogConnector().fetch("0")
     assert batch == {"events": [SYSLOG_FW_LINE], "next_cursor": "1"}
-    assert get.call_args.args[0].endswith("/sim/meraki/syslog") and get.call_args.kwargs["params"] == {"cursor": "0"}
+    assert get.call_args.args[0].endswith("/sim/meraki/syslog") and get.call_args.kwargs["params"] == {"cursor": "0", "limit": 500}
