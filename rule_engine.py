@@ -7,11 +7,23 @@ SCOPE_FIELDS = ("identity_id", "device_id", "src_ip", "hostname")
 def _scope_kwargs(group_by: str, group_value) -> dict:
     return {field: (group_value if field == group_by else None) for field in SCOPE_FIELDS}
 
+# text operators, all given must hold; case-insensitive
+def _matches_text(value: str, expected: dict) -> bool:
+    if "contains" in expected and expected["contains"].lower() not in value:
+        return False
+    if "startswith" in expected and not value.startswith(expected["startswith"].lower()):
+        return False
+    if "contains_any" in expected and not any(part.lower() in value for part in expected["contains_any"]):
+        return False
+    if "contains_all" in expected and not all(part.lower() in value for part in expected["contains_all"]):
+        return False
+    return True
+
 def _matches_selection(event: NormalizedEvent, selection: dict) -> bool:
     for field, expected in selection.items():
         value = getattr(event, field) if hasattr(event, field) else event.attributes.get(field)
-        if isinstance(expected, dict) and "contains" in expected:
-            if not isinstance(value, str) or expected["contains"].lower() not in value.lower():
+        if isinstance(expected, dict):
+            if not isinstance(value, str) or not _matches_text(value.lower(), expected):
                 return False
         elif isinstance(expected, list):
             if value not in expected:

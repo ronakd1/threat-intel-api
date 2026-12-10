@@ -239,8 +239,8 @@ def inject_long_session_scenario(events: list[dict], seed: int, identities: list
 
 DC_COMPUTER = "dc01.corp.local"
 REALM = "CORP.LOCAL"
-# identities that create accounts in benign noise - the school's IT staff
-IT_ADMIN_INDEXES = (0, 1)
+# identities that create accounts in benign noise - the school's IT staff, by id so a quieted list doesn't shift them
+IT_ADMIN_IDS = ("user-001", "user-002")
 BENIGN_LOCAL_GROUP = "Remote Desktop Users"
 
 def _dc_event(event_id: int, time, event_data: dict, computer: str = DC_COMPUTER) -> dict:
@@ -319,17 +319,23 @@ def benign_extra_event(rng: random.Random, time, identities: list[dict], devices
     if roll < 0.80:
         return [build_service_ticket_event(time, identity, rng.choice(_service_names(devices)), device["ip"])]
     if roll < 0.88:
-        return [build_lockout_event(time, identity, device["hostname"])]
+        # stale passwords on phones and saved portal logins: most lockouts are called from the portal server
+        portal = [d for d in machines if d["hostname"].startswith("appserver-")]
+        caller = portal[0] if portal and rng.random() < 0.6 else device
+        return [build_lockout_event(time, identity, caller["hostname"])]
     if roll < 0.92:
-        creator = identities[rng.choice(IT_ADMIN_INDEXES)] if len(identities) > max(IT_ADMIN_INDEXES) else identity
-        return [build_account_created_event(time, creator, f"student.{rng.randint(10000, 99999)}")]
+        it_admins = [i for i in identities if i["external_id"] in IT_ADMIN_IDS]
+        if not it_admins:
+            return [build_tgt_request_event(time, identity, device["ip"])]
+        return [build_account_created_event(time, rng.choice(it_admins), f"student.{rng.randint(10000, 99999)}")]
     students = [d for d in devices if d.get("ip", "").startswith("10.10.30.")]
     if roll < 0.96 and students:
         # every domain-joined student machine touches the DC over the network for GPO/SYSVOL at logon
         student = rng.choice(students)
         return [build_logon_event(time, identity, "dc01", student["ip"], 3, workstation=student["hostname"])]
     member = rng.choice(identities)
-    return [build_group_add_event(time, identities[IT_ADMIN_INDEXES[0]] if len(identities) > 1 else identity, member, BENIGN_LOCAL_GROUP)]
+    it_admins = [i for i in identities if i["external_id"] in IT_ADMIN_IDS]
+    return [build_group_add_event(time, it_admins[0] if it_admins else identity, member, BENIGN_LOCAL_GROUP)]
 
 def generate_benign_ad_extras(seed: int, identities: list[dict], devices: list[dict], count: int, start_time) -> list[dict]:
     rng = random.Random(f"{seed}:extras")
@@ -359,6 +365,10 @@ def scenario_student_dc_logon(start, identity: dict, host: dict) -> list[dict]:
 def scenario_kerberoasting(start, identity: dict, host: dict, devices: list[dict]) -> list[dict]:
     services = _service_names(devices)
     return [build_service_ticket_event(start + timedelta(seconds=30 * i), identity, services[i % len(services)], host["ip"], encryption="0x17") for i in range(5)]
+
+# mimikatz/rubeus asktgt with an NT hash: pre-auth succeeds, but with the RC4 key no AES client ever uses
+def scenario_overpass_the_hash(start, identity: dict, host: dict) -> list[dict]:
+    return [build_tgt_request_event(start, identity, host["ip"], encryption="0x17")]
 
 def scenario_asrep_roast(start, identity: dict, host: dict) -> list[dict]:
     return [build_tgt_request_event(start, identity, host["ip"], encryption="0x17", pre_auth="0")]

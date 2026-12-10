@@ -954,10 +954,12 @@ def _fired(findings, rule_id: str) -> int:
     return len([f for f in findings if f.rule_id == rule_id])
 
 def test_auth_017_lockouts_one_below_threshold_stay_quiet(clean_db):
+    upsert_device("device-011", "ws-011", "workstation")
     who = _who()
     assert _fired(_ad_replay([ad_sim.build_lockout_event(BASE_TIME + timedelta(minutes=i), who, "ws-011") for i in range(2)]), "AUTH-017") == 0
 
 def test_auth_017_lockouts_past_threshold_fire_once(clean_db):
+    upsert_device("device-011", "ws-011", "workstation")
     who = _who()
     assert _fired(_ad_replay([ad_sim.build_lockout_event(BASE_TIME + timedelta(minutes=i), who, "ws-011") for i in range(4)]), "AUTH-017") == 1
 
@@ -1005,20 +1007,13 @@ def test_defend_019_renames_past_threshold_fire_once(clean_db):
     assert _fired(_defender_replay(_renames(25)), "DEFEND-019") == 1
 
 # review fixes: rules behave on real-shaped events
-def test_xsrc_007_fires_when_local_admin_add_has_no_member_name(clean_db):
-    who = _who()
-    add = ad_sim.build_group_add_event(BASE_TIME, who, who, "Administrators", computer="ws-011.corp.local")
-    add["EventData"]["MemberName"] = "-"
-    cleared = ad_sim.build_log_cleared_event(BASE_TIME + timedelta(minutes=3), who, computer="ws-011")
-    findings = _ad_replay([add, cleared])
-    assert _fired(findings, "PRIV-002") == 1 and _fired(findings, "XSRC-007") == 1
-
 def test_priv_002_covers_builtin_operator_groups(clean_db):
     who = _who()
     events = [ad_sim.build_group_add_event(BASE_TIME + timedelta(hours=i), who, who, group) for i, group in enumerate(["Backup Operators", "Account Operators", "Server Operators"])]
     assert _fired(_ad_replay(events), "PRIV-002") == 3
 
 def test_auth_020_ignores_routine_network_logons_to_the_dc(clean_db):
+    _dc_and_servers()
     who = _who()
     routine = ad_sim.build_logon_event(BASE_TIME, who, "dc01", "10.10.30.14", 3, workstation="ws-012")
     interactive = ad_sim.build_logon_event(BASE_TIME + timedelta(hours=1), who, "dc01", "10.10.30.14", 10, workstation="ws-012")
@@ -1032,3 +1027,85 @@ def test_defend_016_ignores_onedrive_run_key_write(clean_db):
     reg = def_sim.build_registry_event(2, BASE_TIME + timedelta(hours=1), who, host, def_sim.RUN_KEY, "Updater", "C:\\\\Users\\\\Public\\\\u.exe", "reg.exe")
     assert _fired(_defender_replay([onedrive]), "DEFEND-016") == 0
     assert _fired(_defender_replay([reg]), "DEFEND-016") == 1
+
+# minor fixes from the rules-to-100 review
+from rule_engine import _matches_selection
+
+def _attrs_event(**attributes):
+    return NormalizedEvent(raw_event_id=0, source="ad", category="authentication", action="logon", outcome="success", attributes=attributes, event_time=BASE_TIME)
+
+def test_startswith_selection_rejects_lookalike_public_prefix():
+    selection = {"IpAddress": {"startswith": "10.10.30."}}
+    assert _matches_selection(_attrs_event(IpAddress="10.10.30.14"), selection)
+    assert not _matches_selection(_attrs_event(IpAddress="110.10.30.14"), selection)
+    assert not _matches_selection(_attrs_event(IpAddress=None), selection)
+
+def test_contains_any_and_contains_all_selection():
+    selection = {"cmd": {"contains_all": ["comsvcs"], "contains_any": ["minidump", "#24"]}}
+    assert _matches_selection(_attrs_event(cmd="rundll32.exe C:\\Windows\\System32\\comsvcs.dll,#24 624 l.dmp full"), selection)
+    assert _matches_selection(_attrs_event(cmd="rundll32 comsvcs.dll MiniDump 624 l.dmp full"), selection)
+    assert not _matches_selection(_attrs_event(cmd="rundll32 comsvcs.dll,DllRegisterServer"), selection)
+    assert not _matches_selection(_attrs_event(cmd="rundll32 shell32.dll,#24"), selection)
+
+def _dc_and_servers():
+    upsert_device("device-dc01", "dc01", "domain_controller")
+    upsert_device("device-026", "storage-026", "server")
+    upsert_device("device-012", "ws-012", "workstation")
+
+def test_auth_020_ignores_public_lookalike_of_student_vlan(clean_db):
+    _dc_and_servers()
+    who = _who()
+    assert _fired(_ad_replay([ad_sim.build_logon_event(BASE_TIME, who, "dc01", "110.10.30.14", 10, workstation="ws-012")]), "AUTH-020") == 0
+
+def test_auth_019_fires_on_server_without_server_in_its_name(clean_db):
+    _dc_and_servers()
+    who = _who()
+    assert _fired(_ad_replay([ad_sim.build_logon_event(BASE_TIME, who, "storage-026", "10.10.30.14", 10, workstation="ws-012")]), "AUTH-019") == 1
+
+def test_auth_019_ignores_rdp_between_workstations(clean_db):
+    _dc_and_servers()
+    who = _who()
+    assert _fired(_ad_replay([ad_sim.build_logon_event(BASE_TIME, who, "ws-012", "10.10.30.14", 10, workstation="ws-013")]), "AUTH-019") == 0
+
+def test_kerb_001_flags_rc4_tgt_with_preauth_not_kerberoast_tickets(clean_db):
+    who = _who()
+    roast = [ad_sim.build_service_ticket_event(BASE_TIME + timedelta(seconds=30 * i), who, "cifs/fileserver-026", "10.10.20.11", encryption="0x17") for i in range(5)]
+    assert _fired(_ad_replay(roast), "KERB-001") == 0
+    assert _fired(_ad_replay(ad_sim.scenario_overpass_the_hash(BASE_TIME + timedelta(hours=1), who, {"ip": "10.10.20.11"})), "KERB-001") == 1
+    assert _fired(_ad_replay(ad_sim.scenario_asrep_roast(BASE_TIME + timedelta(hours=2), who, {"ip": "10.10.20.11"})), "KERB-001") == 0
+
+def test_audit_002_replaces_xsrc_007(clean_db):
+    who = _who()
+    add = ad_sim.build_group_add_event(BASE_TIME, who, who, "Administrators", computer="ws-011.corp.local")
+    add["EventData"]["MemberName"] = "-"
+    findings = _ad_replay([add, ad_sim.build_log_cleared_event(BASE_TIME + timedelta(minutes=3), who, computer="ws-011")])
+    assert _fired(findings, "AUDIT-002") == 1 and _fired(findings, "XSRC-007") == 0
+
+def _process(report_id: int, file_name: str, command_line: str):
+    upsert_identity("user-011", "mary.smith", "Mary Smith")
+    who, host = {"external_id": "user-011", "username": "mary.smith"}, {"external_id": "device-011", "hostname": "ws-011"}
+    return def_sim.build_process_event(report_id, BASE_TIME + timedelta(hours=report_id), who, host, file_name, f"C:\\Windows\\System32\\{file_name}", command_line)
+
+def test_defend_021_catches_comsvcs_ordinal_form(clean_db):
+    raw = _process(1, "rundll32.exe", "rundll32.exe C:\\Windows\\System32\\comsvcs.dll, #24 624 C:\\Temp\\l.dmp full")
+    assert _fired(_defender_replay([raw]), "DEFEND-021") == 1
+
+def test_defend_023_catches_clear_log_long_form(clean_db):
+    raw = _process(2, "wevtutil.exe", "wevtutil.exe clear-log Security")
+    assert _fired(_defender_replay([raw]), "DEFEND-023") == 1
+
+def test_db_side_matching_honors_text_operators(clean_db):
+    from database import get_normalized_events_matching
+    identity = upsert_identity("user-011", "mary.smith", "Mary Smith")
+    for cmd in ("rundll32 comsvcs.dll,#24 1 l.dmp full", "rundll32 comsvcs.dll,DllRegisterServer", "rundll32 shell32.dll,#24"):
+        _make_normalized_event(identity.id, "process_execution", "process_created", {"cmd": cmd, "ip": "110.10.30.4"}, event_time=BASE_TIME)
+    window = (BASE_TIME - timedelta(minutes=1), BASE_TIME + timedelta(minutes=1))
+    hits = get_normalized_events_matching({"cmd": {"contains_all": ["comsvcs"], "contains_any": ["minidump", "#24"]}}, "identity_id", identity.id, *window)
+    assert [e.attributes["cmd"] for e in hits] == ["rundll32 comsvcs.dll,#24 1 l.dmp full"]
+    assert get_normalized_events_matching({"ip": {"startswith": "10.10.30."}}, "identity_id", identity.id, *window) == []
+
+def test_auth_017_ignores_lockout_burst_called_from_a_server(clean_db):
+    upsert_device("device-027", "appserver-027", "server")
+    who = _who()
+    lockouts = [ad_sim.build_lockout_event(BASE_TIME + timedelta(minutes=i), who, "appserver-027") for i in range(4)]
+    assert _fired(_ad_replay(lockouts), "AUTH-017") == 0

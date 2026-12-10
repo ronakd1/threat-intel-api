@@ -76,3 +76,9 @@ def test_benign_extras_include_onedrive_and_teams_run_key_writes():
     events = _extras()
     run_writers = {e["InitiatingProcessFileName"] for e in events if "\\currentversion\\run" in e.get("RegistryKey", "").lower()}
     assert {"onedrive.exe", "teams.exe"} <= run_writers
+
+def test_defender_policy_values_are_dwords():
+    from simulator.defender_events import scenario_defender_disabled
+    identities, devices, _ = generate_inventory(42)
+    [event] = scenario_defender_disabled(datetime(2026, 1, 1, tzinfo=timezone.utc), identities[3], devices[0], 1)
+    assert (event["RegistryValueType"], event["RegistryValueData"]) == ("Dword", "1")

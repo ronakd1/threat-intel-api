@@ -190,8 +190,8 @@ def _initiating(identity: dict, initiating: str) -> dict:
 def _device_columns(report_id: int, time, device: dict, action_type: str) -> dict:
     return {"Timestamp": time.isoformat(), "DeviceId": _device_id_for(device), "DeviceName": f"{device['hostname']}.corp.local", "ActionType": action_type}
 
-def build_registry_event(report_id: int, time, identity: dict, device: dict, key: str, value_name: str, value_data: str, initiating: str) -> dict:
-    return {**_device_columns(report_id, time, device, "RegistryValueSet"), "RegistryKey": key, "RegistryValueType": "String",
+def build_registry_event(report_id: int, time, identity: dict, device: dict, key: str, value_name: str, value_data: str, initiating: str, value_type: str = "String") -> dict:
+    return {**_device_columns(report_id, time, device, "RegistryValueSet"), "RegistryKey": key, "RegistryValueType": value_type,
             "RegistryValueName": value_name, "RegistryValueData": value_data, "PreviousRegistryValueData": "",
             **_initiating(identity, initiating), "ReportId": report_id}
 
@@ -267,7 +267,7 @@ def scenario_run_key(start, identity: dict, host: dict, report_id: int) -> list[
     return [build_registry_event(report_id, start, identity, host, RUN_KEY, "OneDriveUpdater", "C:\\Users\\Public\\odu.exe", "reg.exe")]
 
 def scenario_defender_disabled(start, identity: dict, host: dict, report_id: int) -> list[dict]:
-    return [build_registry_event(report_id, start, identity, host, DEFENDER_POLICY_KEY, "DisableRealtimeMonitoring", "1", "reg.exe")]
+    return [build_registry_event(report_id, start, identity, host, DEFENDER_POLICY_KEY, "DisableRealtimeMonitoring", "1", "reg.exe", value_type="Dword")]
 
 def scenario_startup_drop(start, identity: dict, host: dict, report_id: int) -> list[dict]:
     folder = f"C:\\Users\\{identity['external_id']}\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\sync.lnk"

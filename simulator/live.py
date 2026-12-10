@@ -43,9 +43,10 @@ SCENARIOS = {
     "ad_lockout_burst": {"sources": ("ad",), "rules": {"AUTH-017", "AUTH-018"}, "span": 6},
     "ad_student_rdp_server": {"sources": ("ad",), "rules": {"AUTH-019"}, "span": 1},
     "ad_student_dc_logon": {"sources": ("ad",), "rules": {"AUTH-020"}, "span": 1},
-    "ad_kerberoasting": {"sources": ("ad",), "rules": {"KERB-001", "KERB-002"}, "span": 3},
+    "ad_kerberoasting": {"sources": ("ad",), "rules": {"KERB-002"}, "span": 3},
+    "ad_overpass_the_hash": {"sources": ("ad",), "rules": {"KERB-001"}, "span": 1},
     "ad_asrep_roast": {"sources": ("ad",), "rules": {"KERB-003"}, "span": 1},
-    "ad_admin_add_log_cleared": {"sources": ("ad",), "rules": {"PRIV-002", "AUDIT-001", "XSRC-007"}, "span": 3},
+    "ad_admin_add_log_cleared": {"sources": ("ad",), "rules": {"PRIV-002", "AUDIT-001", "AUDIT-002"}, "span": 3},
     "ad_universal_admin_add": {"sources": ("ad",), "rules": {"PRIV-003"}, "span": 1},
     "ad_account_creation_burst": {"sources": ("ad",), "rules": {"ACCT-001"}, "span": 5},
     "ad_backdoor_account": {"sources": ("ad",), "rules": {"AUTH-001", "AUTH-002", "ACCT-002"}, "span": 2},
@@ -59,7 +60,7 @@ SCENARIOS = {
     "defender_ps_public": {"sources": ("defender",), "rules": {"DEFEND-025"}, "span": 1},
     "defender_bad_port": {"sources": ("defender",), "rules": {"DEFEND-026"}, "span": 1},
     "defender_encoded_ps_run_key": {"sources": ("defender",), "rules": {"DEFEND-005", "DEFEND-016", "DEFEND-027"}, "span": 1},
-    "xsrc_kerberoast_lsass": {"sources": ("ad", "defender"), "rules": {"KERB-001", "KERB-002", "DEFEND-021", "XSRC-006"}, "span": 5},
+    "xsrc_kerberoast_lsass": {"sources": ("ad", "defender"), "rules": {"KERB-002", "DEFEND-021", "XSRC-006"}, "span": 5},
     "xsrc_run_key_ddns": {"sources": ("defender", "meraki_syslog"), "rules": {"DEFEND-016", "XSRC-008"}, "span": 5},
     "xsrc_lsass_exfil": {"sources": ("defender", "meraki_syslog"), "rules": {"DEFEND-021", "XSRC-009", "MERAKI-030"}, "span": 5},
     "meraki_cryptominer_ids": {"sources": ("meraki",), "rules": {"MERAKI-026"}, "span": 1},
@@ -214,6 +215,8 @@ def _build_scenario(plan: dict, devices: list[dict], bad_ip) -> dict:
         return {"ad": ad_events.scenario_student_dc_logon(start, owner, host)}
     if name == "ad_kerberoasting":
         return {"ad": ad_events.scenario_kerberoasting(start, owner, host, devices)}
+    if name == "ad_overpass_the_hash":
+        return {"ad": ad_events.scenario_overpass_the_hash(start, owner, host)}
     if name == "ad_asrep_roast":
         return {"ad": ad_events.scenario_asrep_roast(start, owner, host)}
     if name == "ad_admin_add_log_cleared":

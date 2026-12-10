@@ -5,8 +5,8 @@ from typing import Protocol, TypedDict
 import requests
 from urllib.parse import urlparse, parse_qs
 from config import SIMULATOR_URL, MERAKI_ORG_ID
-from database import upsert_identity, upsert_device, upsert_dhcp_lease, insert_security_event, insert_normalized_event, get_identity_by_username, get_identity_by_external_id, security_event_exists, get_device_by_mac, get_device_by_ip_at_time, is_known_malicious_ip
-from normalization import normalize_ad_event, normalize_defender_event, normalize_meraki_event, normalize_meraki_syslog_line
+from database import upsert_identity, upsert_device, upsert_dhcp_lease, insert_security_event, insert_normalized_event, get_identity_by_username, get_identity_by_external_id, security_event_exists, get_device_by_mac, get_device_by_ip_at_time, get_device_by_hostname, is_known_malicious_ip
+from normalization import DEFENDER_ACTIONS, normalize_ad_event, normalize_defender_event, normalize_meraki_event, normalize_meraki_syslog_line
 
 # one page per poll; big enough that a 24h backfill drains in minutes, small enough to finish inside the 1-minute beat
 PAGE_SIZE = 500
@@ -38,6 +38,7 @@ def _external_event_id(raw_event: dict) -> str:
 def ingest_ad_events(events: list[dict]) -> dict:
     persisted = 0
     skipped = 0
+    device_types = {}
     normalized_events = []
 
     for event in events:
@@ -55,10 +56,23 @@ def ingest_ad_events(events: list[dict]) -> dict:
             source="ad",
             external_event_id=external_event_id,
             occurred_at=normalized["event_time"],
-            event_type="logon",
+            event_type=normalized["action"],
             hostname=event.get("Computer"),
             payload=event,
         )
+
+        # asset enrichment: rules key on what a machine is, not on its name.
+        # a 4624's target, and a 4740's caller (the machine the bad passwords came from)
+        attributes = normalized.get("attributes", {})
+        for host, field in ((attributes.get("target_host"), "target_device_type"),
+                            (normalized["hostname"] if normalized["action"] == "lockout" else None, "caller_device_type")):
+            if not host:
+                continue
+            if host not in device_types:
+                device = get_device_by_hostname(host)
+                device_types[host] = device.device_type if device else None
+            if device_types[host]:
+                attributes[field] = device_types[host]
 
         identity = get_identity_by_username(normalized["username"])
         normalized_event = insert_normalized_event(
@@ -71,7 +85,7 @@ def ingest_ad_events(events: list[dict]) -> dict:
             hostname=normalized["hostname"],
             src_ip=normalized["src_ip"],
             severity="low" if normalized["outcome"] == "success" else "medium",
-            attributes=normalized.get("attributes", {}),
+            attributes=attributes,
             event_time=normalized["event_time"],
         )
         normalized_events.append(normalized_event)
@@ -98,7 +112,14 @@ def ingest_defender_events(events: list[dict]) -> dict:
     skipped = 0
     normalized_events = []
 
+    unsupported = {}
+
     for event in events:
+        action_type = event.get("ActionType") if isinstance(event, dict) else None
+        if action_type is not None and action_type not in DEFENDER_ACTIONS:
+            unsupported[action_type] = unsupported.get(action_type, 0) + 1
+            skipped += 1
+            continue
         try:
             normalized = normalize_defender_event(event)
             external_event_id = _external_defender_event_id(event)
@@ -135,7 +156,7 @@ def ingest_defender_events(events: list[dict]) -> dict:
         normalized_events.append(normalized_event)
         persisted += 1
 
-    return {"fetched": len(events), "persisted": persisted, "skipped": skipped, "normalized_events": normalized_events}
+    return {"fetched": len(events), "persisted": persisted, "skipped": skipped, "unsupported": unsupported, "normalized_events": normalized_events}
 
 class MerakiConnector:
     source = "meraki"

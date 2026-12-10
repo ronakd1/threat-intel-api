@@ -369,7 +369,7 @@ def _sync_inventory(identities, devices, leases):
     for lease in leases:
         upsert_dhcp_lease(lease["mac"], lease["ip"], datetime.fromisoformat(lease["leased_at"]), datetime.fromisoformat(lease["expires_at"]))
 
-# counts: rules expected to fire more than once in the replay, e.g. KERB-001 on each of 5 RC4 tickets
+# counts: rules expected to fire more than once in the replay, e.g. DEFEND-021 on each of two comsvcs dumps
 def _findings_by_rule(expected_rule_ids, counts=None):
     counts = counts or {}
     expected_rule_ids = set(expected_rule_ids) | set(counts)
@@ -521,6 +521,7 @@ def test_ad_new_telemetry_replay(clean_db):
     events += ad_sim.scenario_universal_admin_add(at(12), who(6), who(6))
     events += ad_sim.scenario_account_creation_burst(at(14), who(8))
     events += ad_sim.scenario_backdoor_account(at(16), who(9), ws[9])
+    events += ad_sim.scenario_overpass_the_hash(at(18), who(7), ws[7])
     events.sort(key=lambda e: datetime.fromisoformat(e["TimeCreated"]))
 
     seed_rules()
@@ -528,10 +529,11 @@ def test_ad_new_telemetry_replay(clean_db):
         for normalized_event in ingest_ad_events([raw_event])["normalized_events"]:
             evaluate_rules_for_event(normalized_event)
 
-    found, incidents, links = _findings_by_rule({"AUTH-001", "AUTH-002", "AUTH-017", "AUTH-018", "AUTH-019", "AUTH-020", "KERB-002", "KERB-003",
-                                                 "AUDIT-001", "PRIV-002", "PRIV-003", "ACCT-001", "ACCT-002", "XSRC-007"}, counts={"KERB-001": 5})
+    found, incidents, links = _findings_by_rule({"AUTH-001", "AUTH-002", "AUTH-017", "AUTH-018", "AUTH-019", "AUTH-020", "KERB-001", "KERB-002", "KERB-003",
+                                                 "AUDIT-001", "AUDIT-002", "PRIV-002", "PRIV-003", "ACCT-001", "ACCT-002"})
     assert found["AUTH-017"].hostname == ws[0]["hostname"]
     assert found["KERB-002"].identity_id == get_identity_by_external_id(ws[3]["primary_identity_id"]).id
+    assert found["KERB-001"].identity_id == get_identity_by_external_id(ws[7]["primary_identity_id"]).id
     assert found["ACCT-001"].identity_id == get_identity_by_external_id(ws[8]["primary_identity_id"]).id
     assert len(incidents) == 3
     groups = {}
@@ -540,7 +542,7 @@ def test_ad_new_telemetry_replay(clean_db):
     assert sorted(groups.values(), key=min) == sorted([
         {found["AUTH-017"].id, found["AUTH-018"].id},
         {found["AUTH-001"].id, found["AUTH-002"].id, found["ACCT-002"].id},
-        {found["PRIV-002"].id, found["XSRC-007"].id},
+        {found["PRIV-002"].id, found["AUDIT-002"].id},
     ], key=min)
 
 def _replay_sources(tagged):
@@ -604,7 +606,7 @@ def test_cross_source_defender_new_replay(clean_db):
 
     _replay_sources({"ad": ad, "defender": defender, "meraki_syslog": syslog})
 
-    found, incidents, links = _findings_by_rule({"KERB-002", "XSRC-006", "DEFEND-016", "XSRC-008", "XSRC-009", "MERAKI-030"}, counts={"KERB-001": 5, "DEFEND-021": 2})
+    found, incidents, links = _findings_by_rule({"KERB-002", "XSRC-006", "DEFEND-016", "XSRC-008", "XSRC-009", "MERAKI-030"}, counts={"DEFEND-021": 2})
     assert found["XSRC-006"].identity_id == get_identity_by_external_id(roaster["primary_identity_id"]).id
     assert (found["XSRC-008"].hostname, found["XSRC-009"].hostname) == (persist["hostname"], exfil["hostname"])
     assert len(incidents) == 3

@@ -1,4 +1,4 @@
-from database import upsert_rule, get_or_create_rule_deployment
+from database import upsert_rule, get_or_create_rule_deployment, update_rule
 
 AD_IDENTITY_RULES: list[dict] = [
     {
@@ -224,9 +224,9 @@ AD_IDENTITY_RULES: list[dict] = [
     },
     {
         "rule_id": "AUTH-017",
-        "title": "Burst of account lockouts from one computer",
+        "title": "Burst of account lockouts from one workstation",
         "logsource": {"category": "account_lockout"},
-        "selections": {"sel_lockout": {"action": "lockout"}},
+        "selections": {"sel_lockout": {"action": "lockout", "caller_device_type": "workstation"}},
         "condition": {"kind": "count_threshold", "selection": "sel_lockout", "group_by": "hostname", "window_minutes": 15, "min_count": 3},
         "severity": "high",
 
@@ -248,7 +248,7 @@ AD_IDENTITY_RULES: list[dict] = [
         "rule_id": "AUTH-019",
         "title": "RDP logon to a server from the student network",
         "logsource": {"category": "authentication"},
-        "selections": {"sel_student_rdp": {"action": "logon", "outcome": "success", "LogonType": 10, "target_host": {"contains": "server"}, "IpAddress": {"contains": "10.10.30."}}},
+        "selections": {"sel_student_rdp": {"action": "logon", "outcome": "success", "LogonType": 10, "target_device_type": "server", "IpAddress": {"startswith": "10.10.30."}}},
         "condition": {"kind": "match", "selection": "sel_student_rdp"},
         "severity": "high",
 
@@ -259,7 +259,7 @@ AD_IDENTITY_RULES: list[dict] = [
         "rule_id": "AUTH-020",
         "title": "Interactive or RDP logon to the domain controller from the student network",
         "logsource": {"category": "authentication"},
-        "selections": {"sel_student_dc": {"action": "logon", "outcome": "success", "LogonType": [2, 10], "target_host": "dc01", "IpAddress": {"contains": "10.10.30."}}},
+        "selections": {"sel_student_dc": {"action": "logon", "outcome": "success", "LogonType": [2, 10], "target_device_type": "domain_controller", "IpAddress": {"startswith": "10.10.30."}}},
         "condition": {"kind": "match", "selection": "sel_student_dc"},
         "severity": "medium",
 
@@ -268,14 +268,14 @@ AD_IDENTITY_RULES: list[dict] = [
     },
     {
         "rule_id": "KERB-001",
-        "title": "Kerberos service ticket issued with RC4 encryption",
+        "title": "Kerberos TGT requested with RC4 after pre-authentication (overpass-the-hash)",
         "logsource": {"category": "kerberos"},
-        "selections": {"sel_rc4_tgs": {"action": "kerberos_service_ticket", "TicketEncryptionType": "0x17"}},
-        "condition": {"kind": "match", "selection": "sel_rc4_tgs"},
-        "severity": "medium",
+        "selections": {"sel_rc4_tgt": {"action": "kerberos_tgt", "TicketEncryptionType": "0x17", "PreAuthType": "2"}},
+        "condition": {"kind": "match", "selection": "sel_rc4_tgt"},
+        "severity": "high",
 
-        "mitre_tactics": ["Credential Access"],
-        "risk_scenario": "Downgraded service ticket that can be cracked offline (Kerberoasting)",
+        "mitre_tactics": ["Credential Access", "Lateral Movement"],
+        "risk_scenario": "A stolen NT hash turned into a Kerberos ticket on a domain where every client uses AES",
     },
     {
         "rule_id": "KERB-002",
@@ -353,6 +353,17 @@ AD_IDENTITY_RULES: list[dict] = [
 
         "mitre_tactics": ["Credential Access", "Persistence"],
         "risk_scenario": "A brute-forced account immediately creating a backdoor account",
+    },
+    {
+        "rule_id": "AUDIT-002",
+        "title": "Security log cleared on a machine right after an Administrators group add",
+        "logsource": {"category": "audit"},
+        "selections": {"sel_cleared": {"action": "log_cleared"}},
+        "condition": {"kind": "sequence", "selection": "sel_cleared", "after_rule_id": "PRIV-002", "group_by": "hostname", "window_minutes": 15},
+        "severity": "critical",
+
+        "mitre_tactics": ["Privilege Escalation", "Defense Evasion"],
+        "risk_scenario": "An account grants itself admin rights and then wipes the Security log",
     },
 ]
 
@@ -582,7 +593,7 @@ DEFENDER_PROCESS_RULES: list[dict] = [
         "rule_id": "DEFEND-021",
         "title": "LSASS memory dump via comsvcs.dll MiniDump",
         "logsource": {"category": "process_execution"},
-        "selections": {"sel_comsvcs": {"FileName": "rundll32.exe", "ProcessCommandLine": {"contains": "comsvcs.dll, MiniDump"}}},
+        "selections": {"sel_comsvcs": {"FileName": "rundll32.exe", "ProcessCommandLine": {"contains_all": ["comsvcs"], "contains_any": ["minidump", "#24"]}}},
         "condition": {"kind": "match", "selection": "sel_comsvcs"},
         "severity": "critical",
 
@@ -604,7 +615,7 @@ DEFENDER_PROCESS_RULES: list[dict] = [
         "rule_id": "DEFEND-023",
         "title": "wevtutil clearing an event log",
         "logsource": {"category": "process_execution"},
-        "selections": {"sel_wevtutil": {"FileName": "wevtutil.exe", "ProcessCommandLine": {"contains": " cl "}}},
+        "selections": {"sel_wevtutil": {"FileName": "wevtutil.exe", "ProcessCommandLine": {"contains_any": [" cl ", " clear-log "]}}},
         "condition": {"kind": "match", "selection": "sel_wevtutil"},
         "severity": "high",
 
@@ -1099,21 +1110,10 @@ CROSS_SOURCE_RULES: list[dict] = [
         "risk_scenario": "Brute-force login, encoded PowerShell and a dynamic-DNS callback, all from one identity across AD, Defender and the MX",
     },
     {
-        "rule_id": "XSRC-007",
-        "title": "Security log cleared on a machine right after an Administrators group add",
-        "logsource": {"category": "audit"},
-        "selections": {"sel_cleared": {"action": "log_cleared"}},
-        "condition": {"kind": "sequence", "selection": "sel_cleared", "after_rule_id": "PRIV-002", "group_by": "hostname", "window_minutes": 15},
-        "severity": "critical",
-
-        "mitre_tactics": ["Privilege Escalation", "Defense Evasion"],
-        "risk_scenario": "An account grants itself admin rights and then wipes the Security log",
-    },
-    {
         "rule_id": "XSRC-006",
         "title": "LSASS dump by an account that just Kerberoasted",
         "logsource": {"category": "process_execution"},
-        "selections": {"sel_comsvcs": {"FileName": "rundll32.exe", "ProcessCommandLine": {"contains": "comsvcs.dll, MiniDump"}}},
+        "selections": {"sel_comsvcs": {"FileName": "rundll32.exe", "ProcessCommandLine": {"contains_all": ["comsvcs"], "contains_any": ["minidump", "#24"]}}},
         "condition": {"kind": "sequence", "selection": "sel_comsvcs", "after_rule_id": "KERB-002", "group_by": "identity_id", "window_minutes": 30},
         "severity": "critical",
 
@@ -1144,8 +1144,16 @@ CROSS_SOURCE_RULES: list[dict] = [
     },
 ]
 
+# ids renamed or removed; an already-seeded db keeps the old row, so switch it off
+RETIRED_RULE_IDS = ["XSRC-007"]
+
 def seed_rules() -> int:
     total = 0
+    for rule_id in RETIRED_RULE_IDS:
+        try:
+            update_rule(rule_id, {"enabled": False})
+        except ValueError:
+            pass
     for rule in AD_IDENTITY_RULES:
         upsert_rule(rule)
         get_or_create_rule_deployment(rule["rule_id"], "ad", "windows_security_log")

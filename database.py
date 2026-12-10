@@ -1,7 +1,7 @@
 from sqlmodel import create_engine
 from models import User, Source, Indicator, Observation, SecurityEvent, Match, Alert, Relationship, AuditLog, Identity, Device, NormalizedEvent, ConnectorState, Rule, Finding, Incident, IncidentFinding, RuleDeployment, DHCPLease
 from sqlmodel import Session, select
-from sqlalchemy import func, nullslast, text
+from sqlalchemy import and_, or_, func, nullslast, text
 from config import DATABASE_URL
 from geoip import country_for_indicator
 from datetime import datetime, timedelta, timezone
@@ -423,6 +423,11 @@ def upsert_dhcp_lease(mac: str, ip: str, leased_at, expires_at):
         session.refresh(lease)
         return lease
 
+def get_device_by_hostname(hostname: str):
+    with Session(engine) as session:
+        statement = select(Device).where(func.lower(Device.hostname) == hostname.lower())
+        return session.exec(statement).first()
+
 def get_device_by_mac(mac_address: str):
     with Session(engine) as session:
         statement = select(Device).where(Device.mac_address == mac_address)
@@ -593,9 +598,11 @@ def insert_normalized_event(raw_event_id: int, source: str, category: str, actio
         session.refresh(normalized_event)
         return normalized_event
 
-def get_identity_by_username(username: str):
+def get_identity_by_username(username: str | None):
+    if not username:
+        return None
     with Session(engine) as session:
-        statement = select(Identity).where(Identity.username == username)
+        statement = select(Identity).where(func.lower(Identity.username) == username.lower())
         return session.exec(statement).first()
 
 def is_known_malicious_ip(ip: str) -> bool:
@@ -1018,8 +1025,18 @@ def _attribute_text(value):
 def _selection_filter(field: str, expected):
     is_attribute = not hasattr(NormalizedEvent, field)
     column = NormalizedEvent.attributes[field].astext if is_attribute else getattr(NormalizedEvent, field)
-    if isinstance(expected, dict) and "contains" in expected:
-        return func.lower(column).contains(expected["contains"].lower(), autoescape=True)
+    if isinstance(expected, dict):
+        # mirrors rule_engine._matches_text: every operator given must hold
+        text = func.lower(column)
+        clauses = []
+        if "contains" in expected:
+            clauses.append(text.contains(expected["contains"].lower(), autoescape=True))
+        if "startswith" in expected:
+            clauses.append(text.startswith(expected["startswith"].lower(), autoescape=True))
+        if "contains_any" in expected:
+            clauses.append(or_(*[text.contains(part.lower(), autoescape=True) for part in expected["contains_any"]]))
+        clauses += [text.contains(part.lower(), autoescape=True) for part in expected.get("contains_all", [])]
+        return and_(*clauses)
     if isinstance(expected, list):
         return column.in_([_attribute_text(v) for v in expected] if is_attribute else expected)
     return column == (_attribute_text(expected) if is_attribute else expected)

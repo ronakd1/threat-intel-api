@@ -206,7 +206,7 @@ def test_inject_long_session_scenario_gap_matches_duration_minutes():
     assert gap.total_seconds() == 600 * 60
 
 from collections import Counter
-from simulator.ad_events import (generate_benign_ad_extras, IT_ADMIN_INDEXES, build_lockout_event, build_account_created_event, build_group_add_event,
+from simulator.ad_events import (generate_benign_ad_extras, IT_ADMIN_IDS, benign_extra_event, scenario_overpass_the_hash, build_lockout_event, build_account_created_event, build_group_add_event,
                                  build_tgt_request_event, build_service_ticket_event, build_log_cleared_event, build_logon_event)
 from normalization import normalize_ad_event
 
@@ -251,7 +251,7 @@ def test_benign_extras_never_look_like_an_attack():
     assert not [d for i, d in data if i == 4768 and d["PreAuthType"] == "0"]
     assert not [i for i, _ in data if i in (1102, 4756)]
     assert not [d for i, d in data if i == 4732 and d["TargetUserName"] == "Administrators"]
-    it_admins = {identities[i]["username"] for i in IT_ADMIN_INDEXES}
+    it_admins = {i["username"] for i in identities if i["external_id"] in IT_ADMIN_IDS}
     assert {d["SubjectUserName"] for i, d in data if i == 4720} <= it_admins
 
 def test_benign_logons_never_come_from_the_student_vlan():
@@ -269,3 +269,29 @@ def test_local_admin_scenario_emits_dash_member_like_real_4732():
     from simulator.ad_events import scenario_admin_add_log_cleared
     add = scenario_admin_add_log_cleared(START_TIME, identities[5], devices[5])[0]
     assert add["EventData"]["MemberName"] == "-"
+
+def _creators(identities, devices, n=4000):
+    import random
+    rng = random.Random(7)
+    events = [e for _ in range(n) for e in benign_extra_event(rng, START_TIME, identities, devices)]
+    return {e["EventData"]["SubjectUserName"] for e in events if e["EventID"] == 4720}
+
+def test_it_admins_stay_the_same_people_when_one_is_quieted():
+    identities, devices, _ = generate_inventory(42)
+    admins = [i for i in identities if i["external_id"] in IT_ADMIN_IDS]
+    assert _creators(identities[1:], devices) == {admins[1]["username"]}
+
+def test_no_account_creation_while_every_it_admin_is_quieted():
+    identities, devices, _ = generate_inventory(42)
+    assert _creators([i for i in identities if i["external_id"] not in IT_ADMIN_IDS], devices) == set()
+
+def test_benign_lockouts_cluster_on_the_portal_server():
+    _, devices, events = _extras(20000)
+    callers = Counter(e["EventData"]["TargetDomainName"].lower() for e in events if e["EventID"] == 4740)
+    top, top_count = callers.most_common(1)[0]
+    assert top.startswith("appserver-") and top_count >= 0.4 * sum(callers.values())
+
+def test_overpass_the_hash_is_an_rc4_tgt_with_preauth():
+    identities, devices, _ = generate_inventory(42)
+    [event] = scenario_overpass_the_hash(START_TIME, identities[3], devices[0])
+    assert (event["EventID"], event["EventData"]["TicketEncryptionType"], event["EventData"]["PreAuthType"]) == (4768, "0x17", "2")

@@ -9,7 +9,7 @@ VALID_KINDS = {"match", "count_threshold", "sequence", "duration"}
 def test_rule_batch_has_unique_ids_and_valid_condition_kinds():
     rule_ids = [rule["rule_id"] for rule in AD_IDENTITY_RULES]
     assert len(rule_ids) == len(set(rule_ids))
-    assert len(AD_IDENTITY_RULES) == 31
+    assert len(AD_IDENTITY_RULES) == 32
     for expected_id in ("SESSION-001", "PRIV-001", "CRED-001"):
         assert expected_id in rule_ids
 
@@ -77,7 +77,7 @@ def test_seed_rules_backfills_one_deployment_per_rule(clean_db):
 
 def test_cross_source_rule_batch_has_valid_shape():
     by_id = {rule["rule_id"]: rule for rule in CROSS_SOURCE_RULES}
-    assert set(by_id) == {"XSRC-001", "XSRC-002", "XSRC-003", "XSRC-004", "XSRC-005", "XSRC-006", "XSRC-007", "XSRC-008", "XSRC-009"}
+    assert set(by_id) == {"XSRC-001", "XSRC-002", "XSRC-003", "XSRC-004", "XSRC-005", "XSRC-006", "XSRC-008", "XSRC-009"}
     assert all(rule["condition"]["kind"] == "sequence" for rule in CROSS_SOURCE_RULES)
     assert [by_id[r]["condition"]["after_rule_id"] for r in ("XSRC-001", "XSRC-002", "XSRC-003", "XSRC-004", "XSRC-005")] == ["AUTH-001", "DEFEND-005", "MERAKI-009", "AUTH-002", "XSRC-004"]
     assert by_id["XSRC-002"]["condition"]["group_by"] == by_id["XSRC-003"]["condition"]["group_by"] == "hostname"
@@ -146,3 +146,11 @@ def test_seed_rules_deploys_meraki_rules_with_meraki_technology(clean_db):
         deployment = session.exec(select(RuleDeployment).where(RuleDeployment.rule_id == "MERAKI-001")).first()
     assert deployment.source == "meraki"
     assert deployment.technology == "cisco_meraki_mx"
+
+def test_seed_disables_retired_rule_ids_left_in_an_existing_db(clean_db):
+    from database import upsert_rule
+    upsert_rule({"rule_id": "XSRC-007", "title": "old", "logsource": {"category": "audit"}, "selections": {"s": {"action": "log_cleared"}},
+                 "condition": {"kind": "match", "selection": "s"}, "severity": "critical", "mitre_tactics": [], "risk_scenario": "old"})
+    seed_rules()
+    with Session(engine) as session:
+        assert session.exec(select(Rule).where(Rule.rule_id == "XSRC-007")).one().enabled is False

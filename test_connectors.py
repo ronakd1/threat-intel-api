@@ -459,3 +459,37 @@ def test_ingest_defender_registry_event_keeps_its_own_raw_event_type(clean_db):
     assert result["normalized_events"][0].identity_id is not None
     with Session(engine) as session:
         assert session.exec(select(SecurityEvent)).one().event_type == "registry_value_set"
+
+def test_ingest_ad_raw_event_type_follows_the_normalized_action(clean_db):
+    payload = {"EventID": 4740, "TimeCreated": "2026-01-01T12:00:00+00:00", "Computer": "dc01.corp.local", "Channel": "Security",
+               "EventData": {"TargetUserName": "mary.smith", "TargetDomainName": "WS-011", "TargetSid": "S-1-5-21-1-2-3-1001",
+                             "SubjectUserSid": "S-1-5-18", "SubjectUserName": "DC01$", "SubjectDomainName": "CORP", "SubjectLogonId": "0x3e7"}}
+    ingest_ad_events([payload])
+    with Session(engine) as session:
+        assert session.exec(select(SecurityEvent)).one().event_type == "lockout"
+
+def test_ingest_ad_kerberos_username_matches_identity_case_insensitively(clean_db):
+    upsert_identity("user-001", "mary.smith", "Mary Smith")
+    payload = {"EventID": 4769, "TimeCreated": "2026-01-01T12:00:00+00:00", "Computer": "dc01.corp.local", "Channel": "Security",
+               "EventData": {"TargetUserName": "MARY.SMITH@CORP.LOCAL", "TargetDomainName": "CORP.LOCAL", "ServiceName": "cifs/fileserver-026", "ServiceSid": "S-1-5-21-1-2-3-1000",
+                             "TicketOptions": "0x40810000", "TicketEncryptionType": "0x12", "IpAddress": "::ffff:10.10.20.11", "IpPort": "50000", "Status": "0x0"}}
+    assert ingest_ad_events([payload])["normalized_events"][0].identity_id is not None
+
+def test_ingest_ad_logon_records_target_device_type(clean_db):
+    upsert_device("device-dc01", "dc01", "domain_controller")
+    from simulator.ad_events import build_logon_event
+    raw = build_logon_event(datetime(2026, 1, 1, 12, tzinfo=timezone.utc), {"external_id": "user-001", "username": "mary.smith"}, "dc01", "10.10.30.14", 10)
+    event = ingest_ad_events([raw])["normalized_events"][0]
+    assert event.attributes["target_device_type"] == "domain_controller"
+
+def test_ingest_defender_reports_unsupported_action_types(clean_db):
+    payload = {"Timestamp": "2026-01-01T12:00:00+00:00", "DeviceId": "d", "DeviceName": "ws-011.corp.local", "ActionType": "DnsQueryResponse", "ReportId": 9}
+    result = ingest_defender_events([payload, dict(payload, ReportId=10)])
+    assert result["skipped"] == 2
+    assert result["unsupported"] == {"DnsQueryResponse": 2}
+
+def test_ingest_ad_lockout_records_caller_device_type(clean_db):
+    upsert_device("device-027", "appserver-027", "server")
+    from simulator.ad_events import build_lockout_event
+    raw = build_lockout_event(datetime(2026, 1, 1, 12, tzinfo=timezone.utc), {"external_id": "user-001", "username": "mary.smith"}, "appserver-027")
+    assert ingest_ad_events([raw])["normalized_events"][0].attributes["caller_device_type"] == "server"
