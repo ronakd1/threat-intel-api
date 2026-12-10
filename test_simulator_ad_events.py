@@ -204,3 +204,68 @@ def test_inject_long_session_scenario_gap_matches_duration_minutes():
 
     gap = datetime.fromisoformat(new_events[1]["TimeCreated"]) - datetime.fromisoformat(new_events[0]["TimeCreated"])
     assert gap.total_seconds() == 600 * 60
+
+from collections import Counter
+from simulator.ad_events import (generate_benign_ad_extras, IT_ADMIN_INDEXES, build_lockout_event, build_account_created_event, build_group_add_event,
+                                 build_tgt_request_event, build_service_ticket_event, build_log_cleared_event, build_logon_event)
+from normalization import normalize_ad_event
+
+def _extras(count=5000):
+    identities, devices, _ = generate_inventory(42)
+    return identities, devices, generate_benign_ad_extras(42, identities, devices, count=count, start_time=START_TIME)
+
+def test_new_builders_emit_documented_fields():
+    identities, devices, _ = generate_inventory(42)
+    who, host = identities[3], devices[0]
+    t = START_TIME
+    assert list(build_lockout_event(t, who, host["hostname"])["EventData"]) == ["TargetUserName", "TargetDomainName", "TargetSid", "SubjectUserSid", "SubjectUserName", "SubjectDomainName", "SubjectLogonId"]
+    created = build_account_created_event(t, who, "new.student")["EventData"]
+    assert {"TargetUserName", "SamAccountName", "UserPrincipalName", "SubjectUserName", "UserAccountControl"} <= set(created)
+    member = build_group_add_event(t, who, identities[4], "Administrators")["EventData"]
+    assert member["MemberName"].startswith(f"CN={identities[4]['username']},")
+    tgt = build_tgt_request_event(t, who, "10.10.20.11")["EventData"]
+    assert (tgt["PreAuthType"], tgt["TicketEncryptionType"], tgt["IpAddress"]) == ("2", "0x12", "::ffff:10.10.20.11")
+    tgs = build_service_ticket_event(t, who, "cifs/fileserver-026", "10.10.20.11")["EventData"]
+    assert tgs["TargetUserName"] == f"{who['username']}@CORP.LOCAL"
+    cleared = build_log_cleared_event(t, who)
+    assert "EventData" not in cleared and cleared["UserData"]["LogFileCleared"]["SubjectUserName"] == who["username"]
+    logon = build_logon_event(t, who, "fileserver-026", "10.10.30.14", 10, workstation="ws-012")
+    assert (logon["EventID"], logon["Computer"], logon["EventData"]["WorkstationName"], logon["EventData"]["LogonType"]) == (4624, "fileserver-026.corp.local", "ws-012", 10)
+
+def test_every_new_builder_normalizes():
+    identities, _, _ = generate_inventory(42)
+    who, t = identities[3], START_TIME
+    for event in (build_lockout_event(t, who, "ws-011"), build_account_created_event(t, who, "x"), build_group_add_event(t, who, identities[4], "Administrators", event_id=4756),
+                  build_tgt_request_event(t, who, "10.10.20.11"), build_service_ticket_event(t, who, "ldap/dc01", "10.10.20.11"), build_log_cleared_event(t, who),
+                  build_logon_event(t, who, "dc01", "10.10.20.11", 3)):
+        assert normalize_ad_event(event)["username"]
+
+def test_benign_extras_carry_every_new_kind():
+    _, _, events = _extras()
+    assert {4740, 4720, 4768, 4769, 4732} <= set(Counter(e["EventID"] for e in events))
+
+def test_benign_extras_never_look_like_an_attack():
+    identities, _, events = _extras()
+    data = [(e["EventID"], e.get("EventData", {})) for e in events]
+    assert not [d for i, d in data if i == 4769 and d["TicketEncryptionType"] == "0x17"]
+    assert not [d for i, d in data if i == 4768 and d["PreAuthType"] == "0"]
+    assert not [i for i, _ in data if i in (1102, 4756)]
+    assert not [d for i, d in data if i == 4732 and d["TargetUserName"] == "Administrators"]
+    it_admins = {identities[i]["username"] for i in IT_ADMIN_INDEXES}
+    assert {d["SubjectUserName"] for i, d in data if i == 4720} <= it_admins
+
+def test_benign_logons_never_come_from_the_student_vlan():
+    identities, devices, _ = generate_inventory(42)
+    events = generate_benign_ad_events(42, identities, devices, count=2000, start_time=START_TIME)
+    assert not [e for e in events if e["EventID"] == 4624 and str(e["EventData"]["IpAddress"]).startswith("10.10.30.")]
+
+def test_benign_extras_include_student_network_logons_to_the_dc():
+    identities, devices, events = _extras()
+    dc_logons = [e for e in events if e["EventID"] == 4624 and e["Computer"].startswith("dc01") and str(e["EventData"]["IpAddress"]).startswith("10.10.30.")]
+    assert dc_logons and {e["EventData"]["LogonType"] for e in dc_logons} == {3}
+
+def test_local_admin_scenario_emits_dash_member_like_real_4732():
+    identities, devices, _ = generate_inventory(42)
+    from simulator.ad_events import scenario_admin_add_log_cleared
+    add = scenario_admin_add_log_cleared(START_TIME, identities[5], devices[5])[0]
+    assert add["EventData"]["MemberName"] == "-"

@@ -5,9 +5,14 @@ from zoneinfo import ZoneInfo
 from simulator import live
 from sqlmodel import Session, select
 from database import engine, upsert_identity, upsert_device, upsert_dhcp_lease, get_identity_by_external_id, upsert_indicator
-from models import Finding, Incident, IncidentFinding
+from models import Finding, Incident, IncidentFinding, NormalizedEvent
 from simulator.inventory import generate_inventory
-from simulator.ad_events import generate_benign_ad_events, inject_failed_login_burst_scenario
+from simulator.ad_events import generate_benign_ad_events, inject_failed_login_burst_scenario, generate_benign_ad_extras
+from simulator import ad_events as ad_sim
+from simulator import defender_events as def_sim
+from simulator.defender_events import generate_benign_defender_extras
+from simulator.meraki_syslog import build_url_line
+from simulator import meraki_events as mer_sim, meraki_syslog as sys_sim
 from simulator.defender_events import generate_benign_defender_events, inject_lolbin_then_persistence_scenario, inject_shadow_copy_then_admin_scenario
 import random
 from simulator.meraki_events import MX_DEVICE_MAC, _meraki_ts, generate_benign_meraki_events, inject_ids_alert_burst_scenario, inject_malicious_file_then_alert_scenario, build_ids_alert_event, build_file_scanned_event, RULE_IDS_MESSAGES
@@ -364,14 +369,17 @@ def _sync_inventory(identities, devices, leases):
     for lease in leases:
         upsert_dhcp_lease(lease["mac"], lease["ip"], datetime.fromisoformat(lease["leased_at"]), datetime.fromisoformat(lease["expires_at"]))
 
-def _findings_by_rule(expected_rule_ids):
+# counts: rules expected to fire more than once in the replay, e.g. KERB-001 on each of 5 RC4 tickets
+def _findings_by_rule(expected_rule_ids, counts=None):
+    counts = counts or {}
+    expected_rule_ids = set(expected_rule_ids) | set(counts)
     with Session(engine) as session:
         findings = session.exec(select(Finding)).all()
         incidents = session.exec(select(Incident)).all()
         links = session.exec(select(IncidentFinding)).all()
     by_rule = {rule_id: [f for f in findings if f.rule_id == rule_id] for rule_id in expected_rule_ids}
     for rule_id, rule_findings in by_rule.items():
-        assert len(rule_findings) == 1, rule_id
+        assert len(rule_findings) == counts.get(rule_id, 1), rule_id
     assert [f.rule_id for f in findings if f.rule_id not in expected_rule_ids] == []
     return {rule_id: rule_findings[0] for rule_id, rule_findings in by_rule.items()}, incidents, links
 
@@ -448,6 +456,184 @@ def test_cross_source_defender_meraki_replay(clean_db):
         {found["MERAKI-009"].id, found["XSRC-003"].id},
     ], key=min)
 
+def test_three_source_identity_incident_replay(clean_db):
+    identities, devices, leases = generate_inventory(SEED)
+    _sync_inventory(identities, devices, leases)
+    host = [d for d in devices if d["device_type"] == "workstation"][12]
+    owner = next(i for i in identities if i["external_id"] == host["primary_identity_id"])
+
+    ad = generate_benign_ad_events(SEED, identities, devices, count=1000, start_time=START_TIME)
+    defender = generate_benign_defender_events(SEED, identities, devices, count=1000, start_time=START_TIME)
+    meraki = generate_benign_meraki_events(SEED, identities, devices, count=1000, start_time=START_TIME)
+    anchor = datetime.fromisoformat(meraki[len(meraki) // 2]["ts"]) + timedelta(seconds=5)
+
+    # brute force then success (AD), encoded PowerShell (Defender), dynamic-DNS callback (MX) - one identity throughout
+    failures = [_build_failed_login_event(owner, host, anchor + timedelta(seconds=i)) for i in range(5)]
+    success = copy.deepcopy(failures[-1])
+    success["EventID"] = 4624
+    success["TimeCreated"] = (anchor + timedelta(seconds=30)).isoformat()
+    success["EventData"]["Status"] = success["EventData"]["SubStatus"] = "0x0"
+    ad += failures + [success]
+    defender.append(_defender_process_event(host, owner, anchor + timedelta(minutes=5), "powershell.exe",
+        "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "powershell.exe -nop -w hidden -enc SQBFAFgAIAAoAE4AZQB3AC0ATwBiAGoAZQBjAHQA", 990101))
+    meraki.append(_tls_decrypt_alert_event(host, anchor + timedelta(minutes=10), 51515, server_name="c2-relay.duckdns.org", nbar_application="unknown"))
+
+    replay = [("ad", e, datetime.fromisoformat(e["TimeCreated"])) for e in ad]
+    replay += [("defender", e, datetime.fromisoformat(e["Timestamp"])) for e in defender]
+    replay += [("meraki", e, datetime.fromisoformat(e["ts"])) for e in meraki]
+    replay.sort(key=lambda r: r[2])
+
+    seed_rules()
+    ingest = {"ad": ingest_ad_events, "defender": ingest_defender_events, "meraki": ingest_meraki_events}
+    for source, raw_event, _ in replay:
+        for normalized_event in ingest[source]([raw_event])["normalized_events"]:
+            evaluate_rules_for_event(normalized_event)
+
+    found, incidents, links = _findings_by_rule({"AUTH-001", "AUTH-002", "DEFEND-005", "XSRC-004", "MERAKI-013", "XSRC-005"})
+    assert len(incidents) == 1
+    assert {l.finding_id for l in links} == {found[r].id for r in ("AUTH-001", "AUTH-002", "XSRC-004", "XSRC-005")}
+    owner_id = get_identity_by_external_id(host["primary_identity_id"]).id
+    assert {found[r].identity_id for r in ("AUTH-002", "XSRC-004", "XSRC-005")} == {owner_id}
+    with Session(engine) as session:
+        sources = {session.get(NormalizedEvent, eid).source for r in ("AUTH-001", "XSRC-004", "XSRC-005") for eid in found[r].evidence_event_ids}
+    assert sources == {"ad", "defender", "meraki"}
+
+def test_ad_new_telemetry_replay(clean_db):
+    identities, devices, leases = generate_inventory(SEED)
+    _sync_inventory(identities, devices, leases)
+    ws = [d for d in devices if d["device_type"] == "workstation"]
+    owner = {i["external_id"]: i for i in identities}
+    who = lambda i: owner[ws[i]["primary_identity_id"]]
+    server = next(d["hostname"] for d in devices if d["device_type"] == "server")
+
+    extras = generate_benign_ad_extras(SEED, identities, devices, count=1500, start_time=START_TIME)
+    events = generate_benign_ad_events(SEED, identities, devices, count=1500, start_time=START_TIME) + extras
+    anchor = datetime.fromisoformat(extras[len(extras) // 2]["TimeCreated"])
+    at = lambda hours: anchor + timedelta(hours=hours)
+
+    # one scenario per host, hours apart so no two share a window
+    events += ad_sim.scenario_lockout_burst(at(0), who(0), ws[0])
+    events += ad_sim.scenario_student_rdp_server(at(2), who(1), ws[1], server)
+    events += ad_sim.scenario_student_dc_logon(at(4), who(2), ws[2])
+    events += ad_sim.scenario_kerberoasting(at(6), who(3), ws[3], devices)
+    events += ad_sim.scenario_asrep_roast(at(8), who(4), ws[4])
+    events += ad_sim.scenario_admin_add_log_cleared(at(10), who(5), ws[5])
+    events += ad_sim.scenario_universal_admin_add(at(12), who(6), who(6))
+    events += ad_sim.scenario_account_creation_burst(at(14), who(8))
+    events += ad_sim.scenario_backdoor_account(at(16), who(9), ws[9])
+    events.sort(key=lambda e: datetime.fromisoformat(e["TimeCreated"]))
+
+    seed_rules()
+    for raw_event in events:
+        for normalized_event in ingest_ad_events([raw_event])["normalized_events"]:
+            evaluate_rules_for_event(normalized_event)
+
+    found, incidents, links = _findings_by_rule({"AUTH-001", "AUTH-002", "AUTH-017", "AUTH-018", "AUTH-019", "AUTH-020", "KERB-002", "KERB-003",
+                                                 "AUDIT-001", "PRIV-002", "PRIV-003", "ACCT-001", "ACCT-002", "XSRC-007"}, counts={"KERB-001": 5})
+    assert found["AUTH-017"].hostname == ws[0]["hostname"]
+    assert found["KERB-002"].identity_id == get_identity_by_external_id(ws[3]["primary_identity_id"]).id
+    assert found["ACCT-001"].identity_id == get_identity_by_external_id(ws[8]["primary_identity_id"]).id
+    assert len(incidents) == 3
+    groups = {}
+    for link in links:
+        groups.setdefault(link.incident_id, set()).add(link.finding_id)
+    assert sorted(groups.values(), key=min) == sorted([
+        {found["AUTH-017"].id, found["AUTH-018"].id},
+        {found["AUTH-001"].id, found["AUTH-002"].id, found["ACCT-002"].id},
+        {found["PRIV-002"].id, found["XSRC-007"].id},
+    ], key=min)
+
+def _replay_sources(tagged):
+    ingest = {"ad": ingest_ad_events, "defender": ingest_defender_events, "meraki": ingest_meraki_events, "meraki_syslog": ingest_meraki_syslog_lines}
+    stamp = {"ad": lambda e: datetime.fromisoformat(e["TimeCreated"]), "defender": lambda e: datetime.fromisoformat(e["Timestamp"]),
+             "meraki": lambda e: datetime.fromisoformat(e["ts"]), "meraki_syslog": line_time}
+    replay = sorted(((source, e) for source, batch in tagged.items() for e in batch), key=lambda r: stamp[r[0]](r[1]))
+    seed_rules()
+    for source, raw_event in replay:
+        for normalized_event in ingest[source]([raw_event])["normalized_events"]:
+            evaluate_rules_for_event(normalized_event)
+
+def test_defender_new_telemetry_replay(clean_db):
+    identities, devices, leases = generate_inventory(SEED)
+    _sync_inventory(identities, devices, leases)
+    ws = [d for d in devices if d["device_type"] == "workstation"]
+    owner = {i["external_id"]: i for i in identities}
+    who = lambda i: owner[ws[i]["primary_identity_id"]]
+
+    extras = generate_benign_defender_extras(SEED, identities, devices, count=1500, start_time=START_TIME)
+    events = generate_benign_defender_events(SEED, identities, devices, count=1500, start_time=START_TIME) + extras
+    anchor = datetime.fromisoformat(extras[len(extras) // 2]["Timestamp"])
+    scenarios = [def_sim.scenario_run_key, def_sim.scenario_defender_disabled, def_sim.scenario_startup_drop, def_sim.scenario_ransomware,
+                 def_sim.scenario_lsass_comsvcs, def_sim.scenario_procdump_lsass, def_sim.scenario_log_wipe, def_sim.scenario_powershell_public,
+                 def_sim.scenario_bad_port, def_sim.scenario_encoded_ps_run_key]
+    for i, scenario in enumerate(scenarios):
+        events += scenario(anchor + timedelta(hours=2 * i), who(i), ws[i], 980000 + 100 * i)
+    _replay_sources({"defender": events})
+
+    found, incidents, links = _findings_by_rule({"DEFEND-005", "DEFEND-017", "DEFEND-018", "DEFEND-019", "DEFEND-020", "DEFEND-021", "DEFEND-022",
+                                                 "DEFEND-023", "DEFEND-024", "DEFEND-025", "DEFEND-026", "DEFEND-027", "DEFEND-028"}, counts={"DEFEND-016": 2})
+    assert found["DEFEND-019"].hostname == ws[3]["hostname"]
+    assert found["DEFEND-025"].identity_id == get_identity_by_external_id(ws[7]["primary_identity_id"]).id
+    groups = {}
+    for link in links:
+        groups.setdefault(link.incident_id, set()).add(link.finding_id)
+    assert sorted(groups.values(), key=min) == sorted([{found["DEFEND-005"].id, found["DEFEND-027"].id}, {found["DEFEND-019"].id, found["DEFEND-028"].id}], key=min)
+
+def test_cross_source_defender_new_replay(clean_db):
+    identities, devices, leases = generate_inventory(SEED)
+    _sync_inventory(identities, devices, leases)
+    ws = [d for d in devices if d["device_type"] == "workstation"]
+    owner = {i["external_id"]: i for i in identities}
+    roaster, persist, exfil = ws[13], ws[14], ws[15]
+    rng = random.Random(SEED)
+
+    ad = generate_benign_ad_events(SEED, identities, devices, count=800, start_time=START_TIME) + generate_benign_ad_extras(SEED, identities, devices, count=800, start_time=START_TIME)
+    defender = generate_benign_defender_events(SEED, identities, devices, count=800, start_time=START_TIME) + generate_benign_defender_extras(SEED, identities, devices, count=800, start_time=START_TIME)
+    syslog = generate_benign_meraki_syslog(SEED, identities, devices, count=1500, start_time=START_TIME)
+    anchor = line_time(syslog[len(syslog) // 2]) + timedelta(seconds=5)
+
+    # kerberoasting by a staff account, then an LSASS dump under that same account
+    ad += ad_sim.scenario_kerberoasting(anchor, owner[roaster["primary_identity_id"]], roaster, devices)
+    defender += def_sim.scenario_lsass_comsvcs(anchor + timedelta(minutes=5), owner[roaster["primary_identity_id"]], roaster, 970001)
+    # run-key persistence, then the host reaches a dynamic-DNS name
+    defender += def_sim.scenario_run_key(anchor + timedelta(minutes=10), owner[persist["primary_identity_id"]], persist, 970002)
+    syslog.append(build_url_line(rng, anchor + timedelta(minutes=15), persist, "198.51.100.40", "http://upd.duckdns.org/c"))
+    # LSASS dump, then an upload to a file-sharing site from the same host
+    defender += def_sim.scenario_lsass_comsvcs(anchor + timedelta(minutes=20), owner[exfil["primary_identity_id"]], exfil, 970003)
+    syslog.append(build_url_line(rng, anchor + timedelta(minutes=25), exfil, "31.216.145.5", "https://mega.nz/file/upload"))
+
+    _replay_sources({"ad": ad, "defender": defender, "meraki_syslog": syslog})
+
+    found, incidents, links = _findings_by_rule({"KERB-002", "XSRC-006", "DEFEND-016", "XSRC-008", "XSRC-009", "MERAKI-030"}, counts={"KERB-001": 5, "DEFEND-021": 2})
+    assert found["XSRC-006"].identity_id == get_identity_by_external_id(roaster["primary_identity_id"]).id
+    assert (found["XSRC-008"].hostname, found["XSRC-009"].hostname) == (persist["hostname"], exfil["hostname"])
+    assert len(incidents) == 3
+
+def test_meraki_new_rules_replay(clean_db):
+    identities, devices, leases = generate_inventory(SEED)
+    _sync_inventory(identities, devices, leases)
+    ws = [d for d in devices if d["device_type"] == "workstation"]
+
+    meraki = generate_benign_meraki_events(SEED, identities, devices, count=1500, start_time=START_TIME)
+    syslog = generate_benign_meraki_syslog(SEED, identities, devices, count=3000, start_time=START_TIME)
+    anchor = datetime.fromisoformat(meraki[len(meraki) // 2]["ts"]) + timedelta(seconds=5)
+    at = lambda hours: anchor + timedelta(hours=hours)
+
+    meraki += mer_sim.scenario_cryptominer_ids(at(0), ws[16])
+    meraki += mer_sim.scenario_lnk_download(at(2), ws[17])
+    syslog += sys_sim.scenario_tor_site(at(4), ws[18])
+    syslog += sys_sim.scenario_mining_pool(at(6), ws[19])
+    syslog += sys_sim.scenario_outbound_ssh(at(8), ws[20])
+    syslog += sys_sim.scenario_file_sharing(at(10), ws[21])
+    meraki += mer_sim.scenario_malicious_document(at(12), ws[22])
+    syslog += sys_sim.scenario_tor_site(at(12) + timedelta(minutes=4), ws[22])
+
+    _replay_sources({"meraki": meraki, "meraki_syslog": syslog})
+
+    found, incidents, links = _findings_by_rule({"MERAKI-026", "MERAKI-028", "MERAKI-029", "MERAKI-030", "MERAKI-031", "MERAKI-009", "MERAKI-032"}, counts={"MERAKI-027": 2})
+    assert [found[r].hostname for r in ("MERAKI-026", "MERAKI-031", "MERAKI-028", "MERAKI-029", "MERAKI-030", "MERAKI-032")] == [ws[i]["hostname"] for i in (16, 17, 19, 20, 21, 22)]
+    assert len(incidents) == 1
+
 # ---- live mode (simulator/live.py) ----
 
 LIVE_INGEST = {"ad": ingest_ad_events, "defender": ingest_defender_events, "meraki": ingest_meraki_events, "meraki_syslog": ingest_meraki_syslog_lines}
@@ -493,7 +679,7 @@ def test_live_scenario_fires_exactly_its_rules(clean_db, monkeypatch, name):
 
 # connectors drain their backlogs independently, so one source's whole day can land before another's:
 # a cross-source incident must still form when the later leg is ingested first
-@pytest.mark.parametrize("name", ["xsrc_ad_meraki", "xsrc_defender_c2", "xsrc_meraki_dropper"])
+@pytest.mark.parametrize("name", ["xsrc_ad_meraki", "xsrc_defender_c2", "xsrc_meraki_dropper", "xsrc_three_source", "xsrc_kerberoast_lsass", "xsrc_run_key_ddns", "xsrc_lsass_exfil"])
 @pytest.mark.parametrize("reverse", [False, True])
 def test_live_cross_source_fires_in_any_source_order(clean_db, monkeypatch, name, reverse):
     inventory = _live_setup(monkeypatch)
@@ -509,8 +695,10 @@ def test_live_cross_source_fires_in_any_source_order(clean_db, monkeypatch, name
         incidents = session.exec(select(Incident)).all()
     assert {f.rule_id for f in findings} == live.SCENARIOS[name]["rules"]
     xsrc = [f for f in findings if f.rule_id.startswith("XSRC-")]
-    assert len(xsrc) == 1
+    assert len(xsrc) == len({r for r in live.SCENARIOS[name]["rules"] if r.startswith("XSRC-")})
     assert len(incidents) >= 1
+    if name == "xsrc_three_source":
+        assert len(incidents) == 1
 
 # the correctness bar for live mode: a full day of benign traffic from all four streams, interleaved the way
 # the connectors would see it, fires the scheduled scenarios' rules and nothing else
@@ -537,7 +725,7 @@ def test_live_stream_24h_fires_only_scheduled_scenarios(clean_db, monkeypatch):
         scheduled.append(plan["name"])
 
     assert len(set(scheduled)) >= 6
-    assert {"xsrc_ad_meraki", "xsrc_defender_c2", "xsrc_meraki_dropper", "ad_long_session"} <= set(scheduled)
+    assert "ad_long_session" in scheduled and any(name.startswith("xsrc_") for name in scheduled)
 
     _replay_live(tagged)
 

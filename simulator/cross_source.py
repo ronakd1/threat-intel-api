@@ -35,12 +35,12 @@ def build_ids_alert_event(device: dict, time, blocked: bool, priority: str, sid:
         "ruleId": f"meraki:intrusion/snort/GID/1/SID/{sid}",
     }
 
-def build_tls_decrypt_alert_event(device: dict, time, source_port: int) -> dict:
+def build_tls_decrypt_alert_event(device: dict, time, source_port: int, server_name: str = "gateway.icloud.com", nbar_application: str = "icloud") -> dict:
     return {
         "ts": _meraki_ts(time), "eventType": "TLS Decrypt Alert", "deviceMac": MX_DEVICE_MAC, "clientName": device["hostname"],
         "clientIp": device["ip"], "srcIp": f"{device['ip']}:{source_port}", "destIp": "17.248.150.20:443", "protocol": "tcp",
         "sourcePort": source_port, "destinationPort": 443, "message": "Connection to destination failed to be decrypted",
-        "errorCode": 0, "serverName": "gateway.icloud.com", "direction": 2, "nbarApplication": "icloud",
+        "errorCode": 0, "serverName": server_name, "direction": 2, "nbarApplication": nbar_application,
     }
 
 def build_defender_process_event(device: dict, identity: dict, time, file_name: str, folder_path: str, command_line: str, report_id: int) -> dict:

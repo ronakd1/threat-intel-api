@@ -203,7 +203,7 @@ AD_IDENTITY_RULES: list[dict] = [
         "title": "Member added to a sensitive security group",
         "logsource": {"category": "privilege_management"},
         # built-in privileged AD groups only; staff join class/department groups all day
-        "selections": {"sel_group_add": {"category": "privilege_management", "action": "group_membership_change",
+        "selections": {"sel_group_add": {"category": "privilege_management", "action": "group_membership_change", "EventID": 4728,
                                          "group_name": ["Domain Admins", "Enterprise Admins", "Schema Admins", "Administrators", "Account Operators", "Backup Operators", "Server Operators", "Group Policy Creator Owners"]}},
         "condition": {"kind": "match", "selection": "sel_group_add"},
         "severity": "high",
@@ -221,6 +221,138 @@ AD_IDENTITY_RULES: list[dict] = [
 
         "mitre_tactics": ["Credential Access"],
         "risk_scenario": "Repeated password resets on one account",
+    },
+    {
+        "rule_id": "AUTH-017",
+        "title": "Burst of account lockouts from one computer",
+        "logsource": {"category": "account_lockout"},
+        "selections": {"sel_lockout": {"action": "lockout"}},
+        "condition": {"kind": "count_threshold", "selection": "sel_lockout", "group_by": "hostname", "window_minutes": 15, "min_count": 3},
+        "severity": "high",
+
+        "mitre_tactics": ["Credential Access"],
+        "risk_scenario": "Password guessing from one machine locking out several accounts, or one account repeatedly",
+    },
+    {
+        "rule_id": "AUTH-018",
+        "title": "Successful logon on a computer right after a lockout burst",
+        "logsource": {"category": "authentication"},
+        "selections": {"sel_success": {"action": "logon", "outcome": "success"}},
+        "condition": {"kind": "sequence", "selection": "sel_success", "after_rule_id": "AUTH-017", "group_by": "hostname", "window_minutes": 15},
+        "severity": "high",
+
+        "mitre_tactics": ["Credential Access", "Initial Access"],
+        "risk_scenario": "Password guessing on one machine that ends in a working logon",
+    },
+    {
+        "rule_id": "AUTH-019",
+        "title": "RDP logon to a server from the student network",
+        "logsource": {"category": "authentication"},
+        "selections": {"sel_student_rdp": {"action": "logon", "outcome": "success", "LogonType": 10, "target_host": {"contains": "server"}, "IpAddress": {"contains": "10.10.30."}}},
+        "condition": {"kind": "match", "selection": "sel_student_rdp"},
+        "severity": "high",
+
+        "mitre_tactics": ["Lateral Movement"],
+        "risk_scenario": "A student-VLAN machine opening a remote desktop session on a school server",
+    },
+    {
+        "rule_id": "AUTH-020",
+        "title": "Interactive or RDP logon to the domain controller from the student network",
+        "logsource": {"category": "authentication"},
+        "selections": {"sel_student_dc": {"action": "logon", "outcome": "success", "LogonType": [2, 10], "target_host": "dc01", "IpAddress": {"contains": "10.10.30."}}},
+        "condition": {"kind": "match", "selection": "sel_student_dc"},
+        "severity": "medium",
+
+        "mitre_tactics": ["Lateral Movement"],
+        "risk_scenario": "A student-VLAN machine authenticating directly to the domain controller",
+    },
+    {
+        "rule_id": "KERB-001",
+        "title": "Kerberos service ticket issued with RC4 encryption",
+        "logsource": {"category": "kerberos"},
+        "selections": {"sel_rc4_tgs": {"action": "kerberos_service_ticket", "TicketEncryptionType": "0x17"}},
+        "condition": {"kind": "match", "selection": "sel_rc4_tgs"},
+        "severity": "medium",
+
+        "mitre_tactics": ["Credential Access"],
+        "risk_scenario": "Downgraded service ticket that can be cracked offline (Kerberoasting)",
+    },
+    {
+        "rule_id": "KERB-002",
+        "title": "Burst of RC4 service tickets for one account (Kerberoasting)",
+        "logsource": {"category": "kerberos"},
+        "selections": {"sel_rc4_tgs": {"action": "kerberos_service_ticket", "TicketEncryptionType": "0x17"}},
+        "condition": {"kind": "count_threshold", "selection": "sel_rc4_tgs", "group_by": "identity_id", "window_minutes": 10, "min_count": 5},
+        "severity": "high",
+
+        "mitre_tactics": ["Credential Access"],
+        "risk_scenario": "One account harvesting crackable service tickets for many services",
+    },
+    {
+        "rule_id": "KERB-003",
+        "title": "Kerberos TGT requested without pre-authentication (AS-REP roasting)",
+        "logsource": {"category": "kerberos"},
+        "selections": {"sel_no_preauth": {"action": "kerberos_tgt", "PreAuthType": "0"}},
+        "condition": {"kind": "match", "selection": "sel_no_preauth"},
+        "severity": "high",
+
+        "mitre_tactics": ["Credential Access"],
+        "risk_scenario": "Account with pre-authentication disabled leaking a crackable TGT",
+    },
+    {
+        "rule_id": "AUDIT-001",
+        "title": "Security audit log cleared",
+        "logsource": {"category": "audit"},
+        "selections": {"sel_cleared": {"action": "log_cleared"}},
+        "condition": {"kind": "match", "selection": "sel_cleared"},
+        "severity": "critical",
+
+        "mitre_tactics": ["Defense Evasion"],
+        "risk_scenario": "Someone wiping the Security log to hide activity",
+    },
+    {
+        "rule_id": "PRIV-002",
+        "title": "Member added to Administrators or a builtin operator group",
+        "logsource": {"category": "privilege_management"},
+        "selections": {"sel_local_admin": {"EventID": 4732, "group_name": ["Administrators", "Account Operators", "Backup Operators", "Server Operators"]}},
+        "condition": {"kind": "match", "selection": "sel_local_admin"},
+        "severity": "high",
+
+        "mitre_tactics": ["Privilege Escalation", "Persistence"],
+        "risk_scenario": "Account granted local administrator rights",
+    },
+    {
+        "rule_id": "PRIV-003",
+        "title": "Member added to Enterprise Admins or Schema Admins",
+        "logsource": {"category": "privilege_management"},
+        "selections": {"sel_forest_admin": {"EventID": 4756, "group_name": ["Enterprise Admins", "Schema Admins"]}},
+        "condition": {"kind": "match", "selection": "sel_forest_admin"},
+        "severity": "critical",
+
+        "mitre_tactics": ["Privilege Escalation", "Persistence"],
+        "risk_scenario": "Account granted forest-wide administrator rights",
+    },
+    {
+        "rule_id": "ACCT-001",
+        "title": "Burst of account creations by one account",
+        "logsource": {"category": "account_management"},
+        "selections": {"sel_created": {"action": "account_created"}},
+        "condition": {"kind": "count_threshold", "selection": "sel_created", "group_by": "identity_id", "window_minutes": 10, "min_count": 5},
+        "severity": "medium",
+
+        "mitre_tactics": ["Persistence"],
+        "risk_scenario": "One account creating many accounts in minutes, outside normal IT provisioning pace",
+    },
+    {
+        "rule_id": "ACCT-002",
+        "title": "Account created by an identity that just logged in after a brute-force burst",
+        "logsource": {"category": "account_management"},
+        "selections": {"sel_created": {"action": "account_created"}},
+        "condition": {"kind": "sequence", "selection": "sel_created", "after_rule_id": "AUTH-002", "group_by": "identity_id", "window_minutes": 15},
+        "severity": "high",
+
+        "mitre_tactics": ["Credential Access", "Persistence"],
+        "risk_scenario": "A brute-forced account immediately creating a backdoor account",
     },
 ]
 
@@ -390,6 +522,149 @@ DEFENDER_PROCESS_RULES: list[dict] = [
 
         "mitre_tactics": ["Impact", "Persistence"],
         "risk_scenario": "Shadow-copy deletion followed by backdoor admin account creation",
+    },
+    {
+        "rule_id": "DEFEND-016",
+        "title": "Registry Run-key persistence",
+        "logsource": {"category": "registry"},
+        "selections": {"sel_run_key": {"RegistryKey": {"contains": "\\CurrentVersion\\Run"}, "InitiatingProcessFileName": ["reg.exe", "powershell.exe", "cmd.exe", "wscript.exe", "cscript.exe", "mshta.exe", "rundll32.exe", "regsvr32.exe"]}},
+        "condition": {"kind": "match", "selection": "sel_run_key"},
+        "severity": "high",
+
+        "mitre_tactics": ["Persistence"],
+        "risk_scenario": "Program set to start at every logon via a Run or RunOnce key",
+    },
+    {
+        "rule_id": "DEFEND-017",
+        "title": "Defender real-time protection disabled via registry",
+        "logsource": {"category": "registry"},
+        "selections": {"sel_av_off": {"RegistryValueName": ["DisableAntiSpyware", "DisableRealtimeMonitoring"], "RegistryValueData": "1"}},
+        "condition": {"kind": "match", "selection": "sel_av_off"},
+        "severity": "critical",
+
+        "mitre_tactics": ["Defense Evasion"],
+        "risk_scenario": "Antivirus switched off through policy registry values",
+    },
+    {
+        "rule_id": "DEFEND-018",
+        "title": "File dropped in a Startup folder",
+        "logsource": {"category": "file_activity"},
+        "selections": {"sel_startup": {"action": "file_created", "FolderPath": {"contains": "\\Start Menu\\Programs\\Startup\\"}}},
+        "condition": {"kind": "match", "selection": "sel_startup"},
+        "severity": "high",
+
+        "mitre_tactics": ["Persistence"],
+        "risk_scenario": "File placed where Windows runs it at logon",
+    },
+    {
+        "rule_id": "DEFEND-019",
+        "title": "Mass file renames on one host",
+        "logsource": {"category": "file_activity"},
+        "selections": {"sel_rename": {"action": "file_renamed"}},
+        "condition": {"kind": "count_threshold", "selection": "sel_rename", "group_by": "hostname", "window_minutes": 5, "min_count": 20},
+        "severity": "critical",
+
+        "mitre_tactics": ["Impact"],
+        "risk_scenario": "Ransomware encrypting and renaming many files",
+    },
+    {
+        "rule_id": "DEFEND-020",
+        "title": "Ransom-note file created",
+        "logsource": {"category": "file_activity"},
+        "selections": {"sel_note": {"action": "file_created", "FileName": {"contains": "DECRYPT"}}},
+        "condition": {"kind": "match", "selection": "sel_note"},
+        "severity": "critical",
+
+        "mitre_tactics": ["Impact"],
+        "risk_scenario": "Ransomware leaving decryption instructions",
+    },
+    {
+        "rule_id": "DEFEND-021",
+        "title": "LSASS memory dump via comsvcs.dll MiniDump",
+        "logsource": {"category": "process_execution"},
+        "selections": {"sel_comsvcs": {"FileName": "rundll32.exe", "ProcessCommandLine": {"contains": "comsvcs.dll, MiniDump"}}},
+        "condition": {"kind": "match", "selection": "sel_comsvcs"},
+        "severity": "critical",
+
+        "mitre_tactics": ["Credential Access"],
+        "risk_scenario": "Credential theft by dumping LSASS with a built-in DLL",
+    },
+    {
+        "rule_id": "DEFEND-022",
+        "title": "procdump targeting LSASS",
+        "logsource": {"category": "process_execution"},
+        "selections": {"sel_procdump": {"FileName": ["procdump.exe", "procdump64.exe"], "ProcessCommandLine": {"contains": "lsass"}}},
+        "condition": {"kind": "match", "selection": "sel_procdump"},
+        "severity": "critical",
+
+        "mitre_tactics": ["Credential Access"],
+        "risk_scenario": "Credential theft by dumping LSASS with Sysinternals procdump",
+    },
+    {
+        "rule_id": "DEFEND-023",
+        "title": "wevtutil clearing an event log",
+        "logsource": {"category": "process_execution"},
+        "selections": {"sel_wevtutil": {"FileName": "wevtutil.exe", "ProcessCommandLine": {"contains": " cl "}}},
+        "condition": {"kind": "match", "selection": "sel_wevtutil"},
+        "severity": "high",
+
+        "mitre_tactics": ["Defense Evasion"],
+        "risk_scenario": "Event logs wiped from the command line",
+    },
+    {
+        "rule_id": "DEFEND-024",
+        "title": "bcdedit disabling Windows recovery",
+        "logsource": {"category": "process_execution"},
+        "selections": {"sel_bcdedit": {"FileName": "bcdedit.exe", "ProcessCommandLine": {"contains": "recoveryenabled no"}}},
+        "condition": {"kind": "match", "selection": "sel_bcdedit"},
+        "severity": "high",
+
+        "mitre_tactics": ["Impact"],
+        "risk_scenario": "Recovery turned off ahead of ransomware encryption",
+    },
+    {
+        "rule_id": "DEFEND-025",
+        "title": "PowerShell connecting to a public IP",
+        "logsource": {"category": "endpoint_network"},
+        "selections": {"sel_ps_public": {"InitiatingProcessFileName": "powershell.exe", "RemoteIPType": "Public"}},
+        "condition": {"kind": "match", "selection": "sel_ps_public"},
+        "severity": "medium",
+
+        "mitre_tactics": ["Command and Control", "Execution"],
+        "risk_scenario": "PowerShell reaching the internet, typical of download cradles",
+    },
+    {
+        "rule_id": "DEFEND-026",
+        "title": "Process connecting on a known-bad port",
+        "logsource": {"category": "endpoint_network"},
+        "selections": {"sel_bad_port": {"RemotePort": [4444, 6667, 1337]}},
+        "condition": {"kind": "match", "selection": "sel_bad_port"},
+        "severity": "high",
+
+        "mitre_tactics": ["Command and Control"],
+        "risk_scenario": "Endpoint connecting on Metasploit, IRC or leet ports",
+    },
+    {
+        "rule_id": "DEFEND-027",
+        "title": "Run-key persistence after encoded PowerShell",
+        "logsource": {"category": "registry"},
+        "selections": {"sel_run_key": {"RegistryKey": {"contains": "\\CurrentVersion\\Run"}, "InitiatingProcessFileName": ["reg.exe", "powershell.exe", "cmd.exe", "wscript.exe", "cscript.exe", "mshta.exe", "rundll32.exe", "regsvr32.exe"]}},
+        "condition": {"kind": "sequence", "selection": "sel_run_key", "after_rule_id": "DEFEND-005", "group_by": "hostname", "window_minutes": 10},
+        "severity": "high",
+
+        "mitre_tactics": ["Execution", "Persistence"],
+        "risk_scenario": "Obfuscated PowerShell followed by logon persistence on the same host",
+    },
+    {
+        "rule_id": "DEFEND-028",
+        "title": "Ransom note after a mass-rename burst",
+        "logsource": {"category": "file_activity"},
+        "selections": {"sel_note": {"action": "file_created", "FileName": {"contains": "DECRYPT"}}},
+        "condition": {"kind": "sequence", "selection": "sel_note", "after_rule_id": "DEFEND-019", "group_by": "hostname", "window_minutes": 15},
+        "severity": "critical",
+
+        "mitre_tactics": ["Impact"],
+        "risk_scenario": "Mass file renames followed by a ransom note on the same host",
     },
 ]
 
@@ -569,6 +844,39 @@ MERAKI_NETWORK_RULES: list[dict] = [
         "mitre_tactics": ["Command and Control"],
         "risk_scenario": "Sustained TLS decrypt-failure volume for one identity, consistent with encrypted command-and-control",
     },
+    {
+        "rule_id": "MERAKI-026",
+        "title": "IDS alert matched a cryptocurrency-mining signature",
+        "logsource": {"category": "network_security"},
+        "selections": {"sel_miner": {"action": "ids_alert", "message": {"contains": "cryptocurrency"}}},
+        "condition": {"kind": "match", "selection": "sel_miner"},
+        "severity": "medium",
+
+        "mitre_tactics": ["Impact"],
+        "risk_scenario": "A school machine mining cryptocurrency",
+    },
+    {
+        "rule_id": "MERAKI-031",
+        "title": "Shortcut (.lnk) file downloaded",
+        "logsource": {"category": "network_security"},
+        "selections": {"sel_lnk": {"action": "file_scanned", "uri": {"contains": ".lnk"}}},
+        "condition": {"kind": "match", "selection": "sel_lnk"},
+        "severity": "medium",
+
+        "mitre_tactics": ["Initial Access", "Execution"],
+        "risk_scenario": "LNK files disguised as documents, a common phishing payload",
+    },
+    {
+        "rule_id": "MERAKI-032",
+        "title": "Tor site visited after a malicious download on the same host",
+        "logsource": {"category": "web_request"},
+        "selections": {"sel_tor": {"action": "http_request", "domain": ["www.torproject.org", "torproject.org", "dist.torproject.org", "onion.ws", "onion.ly", "onion.pet"]}},
+        "condition": {"kind": "sequence", "selection": "sel_tor", "after_rule_id": "MERAKI-009", "group_by": "hostname", "window_minutes": 30},
+        "severity": "high",
+
+        "mitre_tactics": ["Initial Access", "Command and Control"],
+        "risk_scenario": "AMP flagged a malicious file and the host then reached for Tor",
+    },
 ]
 
 # MX firewall/URL syslog. group_by hostname: syslog carries no user, and hostname is what
@@ -688,6 +996,50 @@ MERAKI_SYSLOG_RULES: list[dict] = [
         "mitre_tactics": ["Command and Control"],
         "risk_scenario": "Regular check-ins to a free dynamic-DNS name, the shape of malware beaconing to its C2",
     },
+    {
+        "rule_id": "MERAKI-027",
+        "title": "Tor Browser download or Tor2web gateway visited",
+        "logsource": {"category": "web_request"},
+        "selections": {"sel_tor": {"action": "http_request", "domain": ["www.torproject.org", "torproject.org", "dist.torproject.org", "onion.ws", "onion.ly", "onion.pet"]}},
+        "condition": {"kind": "match", "selection": "sel_tor"},
+        "severity": "high",
+
+        "mitre_tactics": ["Command and Control", "Defense Evasion"],
+        "risk_scenario": "A student or staff machine getting onto Tor, around the content filter",
+    },
+    {
+        "rule_id": "MERAKI-028",
+        "title": "Outbound connection to a cryptocurrency mining-pool port",
+        "logsource": {"category": "network_connection"},
+        "selections": {"sel_pool": {"action": "connection", "dst_internal": False, "dport": [3333, 5555, 14444]}},
+        "condition": {"kind": "match", "selection": "sel_pool"},
+        "severity": "medium",
+
+        "mitre_tactics": ["Impact"],
+        "risk_scenario": "A school machine talking to a mining pool",
+    },
+    {
+        "rule_id": "MERAKI-029",
+        "title": "Outbound SSH to the internet",
+        "logsource": {"category": "network_connection"},
+        "selections": {"sel_ssh_out": {"action": "connection", "dst_internal": False, "dport": 22}},
+        "condition": {"kind": "match", "selection": "sel_ssh_out"},
+        "severity": "medium",
+
+        "mitre_tactics": ["Command and Control", "Exfiltration"],
+        "risk_scenario": "Interactive tunnels out of the school network",
+    },
+    {
+        "rule_id": "MERAKI-030",
+        "title": "File-sharing site used for uploads",
+        "logsource": {"category": "web_request"},
+        "selections": {"sel_sharing": {"action": "http_request", "domain": ["mega.nz", "transfer.sh", "anonfiles.com"]}},
+        "condition": {"kind": "match", "selection": "sel_sharing"},
+        "severity": "medium",
+
+        "mitre_tactics": ["Exfiltration"],
+        "risk_scenario": "Data leaving through anonymous file-sharing sites",
+    },
 ]
 
 CROSS_SOURCE_RULES: list[dict] = [
@@ -723,6 +1075,72 @@ CROSS_SOURCE_RULES: list[dict] = [
 
         "mitre_tactics": ["Initial Access", "Execution"],
         "risk_scenario": "The MX's AMP flagged a malicious download and Defender then saw a binary run out of a Temp folder on that host",
+    },
+    {
+        "rule_id": "XSRC-004",
+        "title": "Encoded PowerShell from an identity that just logged in after a brute-force burst",
+        "logsource": {"category": "process_execution"},
+        "selections": {"sel_enc_powershell": {"FileName": "powershell.exe", "ProcessCommandLine": {"contains": "-enc"}}},
+        "condition": {"kind": "sequence", "selection": "sel_enc_powershell", "after_rule_id": "AUTH-002", "group_by": "identity_id", "window_minutes": 30},
+        "severity": "high",
+
+        "mitre_tactics": ["Credential Access", "Execution"],
+        "risk_scenario": "A brute-forced account logs in and that same identity immediately runs obfuscated PowerShell",
+    },
+    {
+        "rule_id": "XSRC-005",
+        "title": "Dynamic-DNS callback from an identity whose brute-forced session ran encoded PowerShell",
+        "logsource": {"category": "network_security"},
+        "selections": {"sel_ddns_tls": {"action": "tls_decrypt_alert", "serverName": {"contains": "duckdns.org"}}},
+        "condition": {"kind": "sequence", "selection": "sel_ddns_tls", "after_rule_id": "XSRC-004", "group_by": "identity_id", "window_minutes": 30},
+        "severity": "critical",
+
+        "mitre_tactics": ["Credential Access", "Execution", "Command and Control"],
+        "risk_scenario": "Brute-force login, encoded PowerShell and a dynamic-DNS callback, all from one identity across AD, Defender and the MX",
+    },
+    {
+        "rule_id": "XSRC-007",
+        "title": "Security log cleared on a machine right after an Administrators group add",
+        "logsource": {"category": "audit"},
+        "selections": {"sel_cleared": {"action": "log_cleared"}},
+        "condition": {"kind": "sequence", "selection": "sel_cleared", "after_rule_id": "PRIV-002", "group_by": "hostname", "window_minutes": 15},
+        "severity": "critical",
+
+        "mitre_tactics": ["Privilege Escalation", "Defense Evasion"],
+        "risk_scenario": "An account grants itself admin rights and then wipes the Security log",
+    },
+    {
+        "rule_id": "XSRC-006",
+        "title": "LSASS dump by an account that just Kerberoasted",
+        "logsource": {"category": "process_execution"},
+        "selections": {"sel_comsvcs": {"FileName": "rundll32.exe", "ProcessCommandLine": {"contains": "comsvcs.dll, MiniDump"}}},
+        "condition": {"kind": "sequence", "selection": "sel_comsvcs", "after_rule_id": "KERB-002", "group_by": "identity_id", "window_minutes": 30},
+        "severity": "critical",
+
+        "mitre_tactics": ["Credential Access"],
+        "risk_scenario": "Service-ticket harvesting in AD followed by an LSASS dump under the same account",
+    },
+    {
+        "rule_id": "XSRC-008",
+        "title": "Dynamic-DNS request from a host with new Run-key persistence",
+        "logsource": {"category": "web_request"},
+        "selections": {"sel_ddns": {"action": "http_request", "domain": {"contains": "duckdns.org"}}},
+        "condition": {"kind": "sequence", "selection": "sel_ddns", "after_rule_id": "DEFEND-016", "group_by": "hostname", "window_minutes": 60},
+        "severity": "high",
+
+        "mitre_tactics": ["Persistence", "Command and Control"],
+        "risk_scenario": "Persistence planted on a host that then reaches a dynamic-DNS name",
+    },
+    {
+        "rule_id": "XSRC-009",
+        "title": "File-sharing upload from a host that just dumped LSASS",
+        "logsource": {"category": "web_request"},
+        "selections": {"sel_sharing": {"action": "http_request", "domain": ["mega.nz", "transfer.sh", "anonfiles.com"]}},
+        "condition": {"kind": "sequence", "selection": "sel_sharing", "after_rule_id": "DEFEND-021", "group_by": "hostname", "window_minutes": 60},
+        "severity": "high",
+
+        "mitre_tactics": ["Credential Access", "Exfiltration"],
+        "risk_scenario": "Credential dump followed by a file-sharing site visit from the same host",
     },
 ]
 

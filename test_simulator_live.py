@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from simulator.inventory import generate_inventory
 from simulator.ad_events import generate_benign_ad_events, generate_benign_password_change_events, generate_benign_group_membership_events
-from simulator.defender_events import generate_benign_defender_events
+from simulator.defender_events import generate_benign_defender_events, generate_benign_defender_extras
 from simulator.meraki_events import generate_benign_meraki_events
 from simulator.meraki_syslog import generate_benign_meraki_syslog
 from simulator import live
@@ -158,6 +158,12 @@ def test_payload_shapes_match_replay():
     ad = next(e for m in range(busy, busy + 60) for e in live.events_for_minute("ad", m, INV) if e["EventID"] == 4624)
     assert set(ad) == set(generate_benign_ad_events(42, identities, devices, 5, START)[0])
     defender = [e for m in range(busy, busy + 30) for e in live.events_for_minute("defender", m, INV)]
-    assert set(defender[0]) == set(generate_benign_defender_events(42, identities, devices, 1, START)[0])
+    replay = generate_benign_defender_events(42, identities, devices, 1, START) + generate_benign_defender_extras(42, identities, devices, 400, START)
+    shapes = {}
+    for e in replay:
+        shapes.setdefault((e["ActionType"], "PreviousFileName" in e), set(e))
+    assert {e["ActionType"] for e in defender} >= {"ProcessCreated", "RegistryValueSet"}
+    for e in defender:
+        assert set(e) == shapes[(e["ActionType"], "PreviousFileName" in e)]
     for line in live.events_for_minute("meraki_syslog", busy, INV):
         normalize_meraki_syslog_line(line)

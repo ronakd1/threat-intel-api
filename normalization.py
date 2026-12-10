@@ -63,7 +63,34 @@ AD_ATTRIBUTE_FIELDS = {
     4723: _SUBJECT_FIELDS + ("TargetUserName", "TargetDomainName", "TargetSid", "PrivilegeList"),
     4724: _SUBJECT_FIELDS + ("TargetUserName", "TargetDomainName", "TargetSid"),
     4728: _SUBJECT_FIELDS + ("MemberName", "MemberSid", "TargetUserName", "TargetDomainName", "TargetSid", "PrivilegeList"),
+    4732: _SUBJECT_FIELDS + ("MemberName", "MemberSid", "TargetUserName", "TargetDomainName", "TargetSid", "PrivilegeList"),
+    4756: _SUBJECT_FIELDS + ("MemberName", "MemberSid", "TargetUserName", "TargetDomainName", "TargetSid", "PrivilegeList"),
+    4740: _SUBJECT_FIELDS + ("TargetUserName", "TargetDomainName", "TargetSid"),
+    4720: _SUBJECT_FIELDS + (
+        "TargetUserName", "TargetDomainName", "TargetSid", "PrivilegeList", "SamAccountName", "DisplayName", "UserPrincipalName",
+        "UserAccountControl",
+    ),
+    # version 0 field set; the 2025 CU's version 2 adds encryption-support columns nothing here reads
+    4768: (
+        "TargetUserName", "TargetDomainName", "TargetSid", "ServiceName", "ServiceSid", "TicketOptions", "Status",
+        "TicketEncryptionType", "PreAuthType", "IpAddress", "IpPort",
+    ),
+    4769: (
+        "TargetUserName", "TargetDomainName", "ServiceName", "ServiceSid", "TicketOptions", "TicketEncryptionType", "IpAddress",
+        "IpPort", "Status", "LogonGuid", "TransmittedServices",
+    ),
+    1102: _SUBJECT_FIELDS,
 }
+
+def _member_from_dn(member_name: str | None):
+    if not member_name or not member_name.upper().startswith("CN="):
+        return None
+    return member_name.split(",", 1)[0][3:]
+
+def _kerberos_ip(value: str | None):
+    if value and value.startswith("::ffff:"):
+        return value[len("::ffff:"):]
+    return value
 
 def _ad_attributes(event_id: int, event_data: dict, **extra):
     attributes = {"EventID": event_id}
@@ -86,18 +113,41 @@ DEFENDER_ATTRIBUTE_FIELDS = (
     "InitiatingProcessCommandLine", "InitiatingProcessId", "InitiatingProcessAccountName", "ReportId",
 )
 
-def _defender_attributes(raw_payload: dict):
-    return {field: raw_payload[field] for field in DEFENDER_ATTRIBUTE_FIELDS if field in raw_payload}
+# DeviceRegistryEvents / DeviceFileEvents / DeviceNetworkEvents carry no AccountName, only the initiating process's account
+_MDE_INITIATING_FIELDS = (
+    "DeviceId", "ActionType", "ReportId", "InitiatingProcessFileName", "InitiatingProcessFolderPath", "InitiatingProcessCommandLine",
+    "InitiatingProcessId", "InitiatingProcessAccountDomain", "InitiatingProcessAccountName",
+)
+DEFENDER_TABLE_FIELDS = {
+    "registry": _MDE_INITIATING_FIELDS + ("RegistryKey", "RegistryValueType", "RegistryValueName", "RegistryValueData", "PreviousRegistryValueData"),
+    "file_activity": _MDE_INITIATING_FIELDS + ("FileName", "FolderPath", "SHA256", "PreviousFileName", "PreviousFolderPath", "FileSize"),
+    "endpoint_network": _MDE_INITIATING_FIELDS + ("RemoteIP", "RemotePort", "RemoteUrl", "LocalIP", "LocalPort", "Protocol", "LocalIPType", "RemoteIPType"),
+}
+
+# ActionType -> (category, action)
+DEFENDER_ACTIONS = {
+    "ProcessCreated": ("process_execution", "process_created"),
+    "RegistryValueSet": ("registry", "registry_value_set"),
+    "FileCreated": ("file_activity", "file_created"),
+    "FileRenamed": ("file_activity", "file_renamed"),
+    "ConnectionSuccess": ("endpoint_network", "connection"),
+}
+
+def _defender_attributes(raw_payload: dict, category: str = "process_execution"):
+    fields = DEFENDER_TABLE_FIELDS.get(category, DEFENDER_ATTRIBUTE_FIELDS)
+    return {field: raw_payload[field] for field in fields if field in raw_payload}
 
 def normalize_defender_event(raw_payload: dict) -> dict:
+    category, action = DEFENDER_ACTIONS[raw_payload["ActionType"]]
+    username = raw_payload["AccountName"] if category == "process_execution" else raw_payload["InitiatingProcessAccountName"]
     return {
-        "category": "process_execution",
-        "action": "process_created",
+        "category": category,
+        "action": action,
         "outcome": "observed",
-        "username": raw_payload["AccountName"],
+        "username": username,
         "hostname": _canonical_hostname(raw_payload["DeviceName"]),
         "src_ip": None,
-        "attributes": _defender_attributes(raw_payload),
+        "attributes": _defender_attributes(raw_payload, category),
         "event_time": datetime.fromisoformat(raw_payload["Timestamp"]),
     }
 
@@ -239,8 +289,73 @@ def normalize_meraki_syslog_line(line: str) -> dict:
 
 def normalize_ad_event(raw_payload: dict) -> dict:
     event_id = raw_payload["EventID"]
-    event_data = raw_payload["EventData"]
     event_time = datetime.fromisoformat(raw_payload["TimeCreated"])
+
+    if event_id == 1102:
+        cleared = raw_payload["UserData"]["LogFileCleared"]
+        return {
+            "category": "audit",
+            "action": "log_cleared",
+            "outcome": "success",
+            "username": cleared["SubjectUserName"],
+            "hostname": _canonical_hostname(raw_payload.get("Computer")),
+            "src_ip": None,
+            "attributes": _ad_attributes(event_id, cleared),
+            "event_time": event_time,
+        }
+
+    event_data = raw_payload["EventData"]
+
+    if event_id == 4740:
+        # TargetDomainName on a lockout is the caller computer, not a domain
+        return {
+            "category": "account_lockout",
+            "action": "lockout",
+            "outcome": "success",
+            "username": event_data["TargetUserName"],
+            "hostname": _canonical_hostname(event_data.get("TargetDomainName")),
+            "src_ip": None,
+            "attributes": _ad_attributes(event_id, event_data),
+            "event_time": event_time,
+        }
+
+    if event_id == 4720:
+        return {
+            "category": "account_management",
+            "action": "account_created",
+            "outcome": "success",
+            "username": event_data["SubjectUserName"],
+            "hostname": None,
+            "src_ip": None,
+            "attributes": _ad_attributes(event_id, event_data),
+            "event_time": event_time,
+        }
+
+    if event_id in (4732, 4756):
+        return {
+            "category": "privilege_management",
+            "action": "group_membership_change",
+            "outcome": "success",
+            "username": _member_from_dn(event_data.get("MemberName")),
+            # local-group adds log on the machine itself, and real 4732s usually carry MemberName "-";
+            # universal groups (4756) only ever change on the DC, so like 4728 they name no host
+            "hostname": _canonical_hostname(raw_payload.get("Computer")) if event_id == 4732 else None,
+            "src_ip": None,
+            "attributes": _ad_attributes(event_id, event_data, group_name=event_data["TargetUserName"]),
+            "event_time": event_time,
+        }
+
+    if event_id in (4768, 4769):
+        return {
+            "category": "kerberos",
+            "action": "kerberos_tgt" if event_id == 4768 else "kerberos_service_ticket",
+            "outcome": "success" if event_data.get("Status") == "0x0" else "failure",
+            "username": event_data["TargetUserName"].split("@", 1)[0],
+            "hostname": None,
+            "src_ip": _kerberos_ip(event_data.get("IpAddress")),
+            "attributes": _ad_attributes(event_id, event_data),
+            "event_time": event_time,
+        }
 
     if event_id == 4634:
         return {
@@ -282,7 +397,7 @@ def normalize_ad_event(raw_payload: dict) -> dict:
 
     hostname = _canonical_hostname(event_data.get("WorkstationName")) or _canonical_hostname(raw_payload.get("Computer"))
 
-    extra = {"logon_id": event_data.get("TargetLogonId")} if event_id == 4624 else {}
+    extra = {"logon_id": event_data.get("TargetLogonId"), "target_host": _canonical_hostname(raw_payload.get("Computer"))} if event_id == 4624 else {}
     attributes = _ad_attributes(event_id, event_data, **extra)
 
     return {

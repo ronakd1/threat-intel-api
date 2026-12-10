@@ -375,3 +375,109 @@ def test_normalize_meraki_syslog_url_line():
 def test_normalize_meraki_syslog_rejects_malformed_lines(bad):
     with pytest.raises(ValueError):
         normalize_meraki_syslog_line(bad)
+
+def _dc_event(event_id: int, event_data: dict, computer: str = "dc01.corp.local"):
+    return {"EventID": event_id, "TimeCreated": "2026-01-01T12:00:00+00:00", "Computer": computer, "Channel": "Security", "EventData": event_data}
+
+_SUBJECT = {"SubjectUserSid": "S-1-5-21-1-2-3-1104", "SubjectUserName": "dadmin", "SubjectDomainName": "CORP", "SubjectLogonId": "0x30dc2"}
+
+def test_normalize_4740_lockout_uses_caller_computer_as_hostname():
+    result = normalize_ad_event(_dc_event(4740, {"TargetUserName": "mary.smith", "TargetDomainName": "WS-011", "TargetSid": "S-1-5-21-1-2-3-1001",
+                                                 "SubjectUserSid": "S-1-5-18", "SubjectUserName": "DC01$", "SubjectDomainName": "CORP", "SubjectLogonId": "0x3e7"}))
+    assert (result["category"], result["action"], result["outcome"]) == ("account_lockout", "lockout", "success")
+    assert (result["username"], result["hostname"], result["src_ip"]) == ("mary.smith", "ws-011", None)
+    assert result["attributes"]["EventID"] == 4740
+
+def test_normalize_4720_account_created_attributes_the_creator():
+    result = normalize_ad_event(_dc_event(4720, {"TargetUserName": "ksmith", "TargetDomainName": "CORP", "TargetSid": "S-1-5-21-1-2-3-1200", **_SUBJECT,
+                                                 "PrivilegeList": "-", "SamAccountName": "ksmith", "DisplayName": "Ken Smith", "UserPrincipalName": "ksmith@corp.local",
+                                                 "UserAccountControl": "%%2080 %%2082 %%2084"}))
+    assert (result["category"], result["action"]) == ("account_management", "account_created")
+    assert result["username"] == "dadmin"
+    assert result["attributes"]["SamAccountName"] == "ksmith"
+
+@pytest.mark.parametrize("event_id", [4732, 4756])
+def test_normalize_local_and_universal_group_add_takes_member_from_dn(event_id):
+    result = normalize_ad_event(_dc_event(event_id, {"MemberName": "CN=mary.smith,OU=Staff,DC=corp,DC=local", "MemberSid": "S-1-5-21-1-2-3-1001",
+                                                     "TargetUserName": "Administrators", "TargetDomainName": "BUILTIN", "TargetSid": "S-1-5-32-544", **_SUBJECT, "PrivilegeList": "-"}))
+    assert (result["category"], result["action"]) == ("privilege_management", "group_membership_change")
+    assert result["username"] == "mary.smith"
+    assert result["attributes"]["group_name"] == "Administrators"
+    assert result["attributes"]["EventID"] == event_id
+
+def test_normalize_group_add_without_member_dn_has_no_username():
+    result = normalize_ad_event(_dc_event(4732, {"MemberName": "-", "MemberSid": "S-1-5-21-1-2-3-1001", "TargetUserName": "Administrators",
+                                                 "TargetDomainName": "BUILTIN", "TargetSid": "S-1-5-32-544", **_SUBJECT, "PrivilegeList": "-"}))
+    assert result["username"] is None
+
+def _kerberos(event_id: int, username: str, ip: str, encryption: str = "0x12", **extra):
+    data = {"TargetUserName": username, "TargetDomainName": "CORP.LOCAL", "ServiceName": "krbtgt" if event_id == 4768 else "cifs/fileserver-026",
+            "ServiceSid": "S-1-5-21-1-2-3-502", "TicketOptions": "0x40810010", "Status": "0x0", "TicketEncryptionType": encryption,
+            "IpAddress": ip, "IpPort": "49273", **extra}
+    return _dc_event(event_id, data)
+
+def test_normalize_4768_tgt_request():
+    result = normalize_ad_event(_kerberos(4768, "mary.smith", "::ffff:10.10.20.11", PreAuthType="0", TargetSid="S-1-5-21-1-2-3-1001"))
+    assert (result["category"], result["action"], result["outcome"]) == ("kerberos", "kerberos_tgt", "success")
+    assert (result["username"], result["src_ip"]) == ("mary.smith", "10.10.20.11")
+    assert result["attributes"]["PreAuthType"] == "0"
+
+def test_normalize_4769_strips_realm_and_ipv4_mapped_prefix():
+    result = normalize_ad_event(_kerberos(4769, "mary.smith@CORP.LOCAL", "::ffff:10.10.30.12", encryption="0x17", LogonGuid="{2f88a203-e2b0-4991-7ae5-915add224687}", TransmittedServices="-"))
+    assert (result["category"], result["action"]) == ("kerberos", "kerberos_service_ticket")
+    assert (result["username"], result["src_ip"]) == ("mary.smith", "10.10.30.12")
+    assert result["attributes"]["TicketEncryptionType"] == "0x17"
+    assert result["attributes"]["ServiceName"] == "cifs/fileserver-026"
+
+def test_normalize_kerberos_failure_status():
+    result = normalize_ad_event(_kerberos(4768, "mary.smith", "::ffff:10.10.20.11", Status="0x18", PreAuthType="2"))
+    assert result["outcome"] == "failure"
+
+def test_normalize_kerberos_keeps_loopback_ip():
+    result = normalize_ad_event(_kerberos(4769, "mary.smith@CORP.LOCAL", "::1"))
+    assert result["src_ip"] == "::1"
+
+def test_normalize_4624_records_target_host():
+    result = normalize_ad_event(_ad_event(4624) | {"Computer": "DC01.corp.local"})
+    assert result["attributes"]["target_host"] == "dc01"
+
+def test_normalize_1102_reads_user_data():
+    payload = {"EventID": 1102, "TimeCreated": "2026-01-01T12:00:00+00:00", "Computer": "DC01.corp.local", "Channel": "Security",
+               "UserData": {"LogFileCleared": {**_SUBJECT}}}
+    result = normalize_ad_event(payload)
+    assert (result["category"], result["action"], result["outcome"]) == ("audit", "log_cleared", "success")
+    assert (result["username"], result["hostname"]) == ("dadmin", "dc01")
+    assert result["attributes"]["SubjectLogonId"] == "0x30dc2"
+
+def _mde(action_type: str, **columns):
+    return {"Timestamp": "2026-01-01T12:00:00+00:00", "DeviceId": "device-sha-device-011", "DeviceName": "ws-011.corp.local", "ActionType": action_type,
+            "InitiatingProcessAccountDomain": "corp", "InitiatingProcessAccountName": "mary.smith", "InitiatingProcessFileName": "powershell.exe",
+            "InitiatingProcessFolderPath": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "InitiatingProcessCommandLine": "powershell.exe",
+            "InitiatingProcessId": 4100, "ReportId": 77, **columns}
+
+def test_normalize_defender_registry_event_resolves_user_from_initiating_account():
+    result = normalize_defender_event(_mde("RegistryValueSet", RegistryKey="HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+                                           RegistryValueType="String", RegistryValueName="updater", RegistryValueData="C:\\Users\\Public\\u.exe"))
+    assert (result["category"], result["action"], result["outcome"]) == ("registry", "registry_value_set", "observed")
+    assert (result["username"], result["hostname"]) == ("mary.smith", "ws-011")
+    assert result["attributes"]["RegistryValueName"] == "updater"
+    assert result["attributes"]["InitiatingProcessFileName"] == "powershell.exe"
+
+@pytest.mark.parametrize("action_type, action", [("FileCreated", "file_created"), ("FileRenamed", "file_renamed")])
+def test_normalize_defender_file_events(action_type, action):
+    result = normalize_defender_event(_mde(action_type, FileName="report.docx.locked", FolderPath="C:\\Users\\user-011\\Documents\\report.docx.locked",
+                                           SHA256="a" * 64, PreviousFileName="report.docx", PreviousFolderPath="C:\\Users\\user-011\\Documents\\report.docx", FileSize=20480))
+    assert (result["category"], result["action"]) == ("file_activity", action)
+    assert result["attributes"]["PreviousFileName"] == "report.docx"
+
+def test_normalize_defender_network_event():
+    result = normalize_defender_event(_mde("ConnectionSuccess", RemoteIP="198.51.100.23", RemotePort=4444, RemoteUrl="", LocalIP="10.10.20.21",
+                                           LocalPort=50123, Protocol="Tcp", LocalIPType="Private", RemoteIPType="Public"))
+    assert (result["category"], result["action"]) == ("endpoint_network", "connection")
+    assert (result["attributes"]["RemotePort"], result["attributes"]["RemoteIPType"]) == (4444, "Public")
+    assert "AccountName" not in result["attributes"]
+
+def test_normalize_local_group_add_records_the_machine_it_happened_on():
+    result = normalize_ad_event(_dc_event(4732, {"MemberName": "-", "MemberSid": "S-1-5-21-1-2-3-1001", "TargetUserName": "Administrators",
+                                                 "TargetDomainName": "BUILTIN", "TargetSid": "S-1-5-32-544", **_SUBJECT, "PrivilegeList": "-"}, computer="WS-011.corp.local"))
+    assert result["hostname"] == "ws-011"

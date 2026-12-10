@@ -932,3 +932,103 @@ def test_count_rule_leaves_hostname_empty_when_window_spans_two_hosts(clean_db):
     shared_ip = "10.10.30.210"
     burst = [_fw_line(SYSLOG_BASE + timedelta(seconds=30 * i), shared_ip, mac_a if i < 4 else mac_b, f"185.107.56.{i}", 6881, allowed=False) for i in range(8)]
     _assert_threshold(_syslog_findings(burst), "MERAKI-016", shared_ip, 8)
+
+# real seeded thresholds for the new AD count rules: one below stays quiet, past it fires exactly once
+from simulator import ad_events as ad_sim
+from connectors import ingest_ad_events
+from rules_seed import seed_rules
+
+def _ad_replay(events) -> list:
+    seed_rules()
+    findings = []
+    for raw in events:
+        for normalized in ingest_ad_events([raw])["normalized_events"]:
+            findings += evaluate_rules_for_event(normalized)
+    return findings
+
+def _who(external_id: str = "user-001", username: str = "mary.smith"):
+    upsert_identity(external_id, username, username)
+    return {"external_id": external_id, "username": username}
+
+def _fired(findings, rule_id: str) -> int:
+    return len([f for f in findings if f.rule_id == rule_id])
+
+def test_auth_017_lockouts_one_below_threshold_stay_quiet(clean_db):
+    who = _who()
+    assert _fired(_ad_replay([ad_sim.build_lockout_event(BASE_TIME + timedelta(minutes=i), who, "ws-011") for i in range(2)]), "AUTH-017") == 0
+
+def test_auth_017_lockouts_past_threshold_fire_once(clean_db):
+    who = _who()
+    assert _fired(_ad_replay([ad_sim.build_lockout_event(BASE_TIME + timedelta(minutes=i), who, "ws-011") for i in range(4)]), "AUTH-017") == 1
+
+def test_kerb_002_rc4_tickets_one_below_threshold_stay_quiet(clean_db):
+    who = _who()
+    events = [ad_sim.build_service_ticket_event(BASE_TIME + timedelta(seconds=30 * i), who, "cifs/fileserver-026", "10.10.20.11", encryption="0x17") for i in range(4)]
+    assert _fired(_ad_replay(events), "KERB-002") == 0
+
+def test_kerb_002_rc4_tickets_past_threshold_fire_once(clean_db):
+    who = _who()
+    events = [ad_sim.build_service_ticket_event(BASE_TIME + timedelta(seconds=30 * i), who, "cifs/fileserver-026", "10.10.20.11", encryption="0x17") for i in range(6)]
+    assert _fired(_ad_replay(events), "KERB-002") == 1
+
+def test_acct_001_account_creations_one_below_threshold_stay_quiet(clean_db):
+    who = _who()
+    events = [ad_sim.build_account_created_event(BASE_TIME + timedelta(minutes=i), who, f"svc.n{i}") for i in range(4)]
+    assert _fired(_ad_replay(events), "ACCT-001") == 0
+
+def test_acct_001_account_creations_past_threshold_fire_once(clean_db):
+    who = _who()
+    events = [ad_sim.build_account_created_event(BASE_TIME + timedelta(minutes=i), who, f"svc.n{i}") for i in range(6)]
+    assert _fired(_ad_replay(events), "ACCT-001") == 1
+
+from simulator import defender_events as def_sim
+from connectors import ingest_defender_events
+
+def _renames(n: int) -> list:
+    upsert_identity("user-011", "mary.smith", "Mary Smith")
+    who, host = {"external_id": "user-011", "username": "mary.smith"}, {"external_id": "device-011", "hostname": "ws-011"}
+    return [def_sim.build_file_event(i + 1, BASE_TIME + timedelta(seconds=5 * i), who, host, "FileRenamed", f"f{i}.locked", f"C:\\Users\\user-011\\f{i}.locked", "x.exe", f"f{i}")
+            for i in range(n)]
+
+def _defender_replay(events) -> list:
+    seed_rules()
+    findings = []
+    for raw in events:
+        for normalized in ingest_defender_events([raw])["normalized_events"]:
+            findings += evaluate_rules_for_event(normalized)
+    return findings
+
+def test_defend_019_renames_one_below_threshold_stay_quiet(clean_db):
+    assert _fired(_defender_replay(_renames(19)), "DEFEND-019") == 0
+
+def test_defend_019_renames_past_threshold_fire_once(clean_db):
+    assert _fired(_defender_replay(_renames(25)), "DEFEND-019") == 1
+
+# review fixes: rules behave on real-shaped events
+def test_xsrc_007_fires_when_local_admin_add_has_no_member_name(clean_db):
+    who = _who()
+    add = ad_sim.build_group_add_event(BASE_TIME, who, who, "Administrators", computer="ws-011.corp.local")
+    add["EventData"]["MemberName"] = "-"
+    cleared = ad_sim.build_log_cleared_event(BASE_TIME + timedelta(minutes=3), who, computer="ws-011")
+    findings = _ad_replay([add, cleared])
+    assert _fired(findings, "PRIV-002") == 1 and _fired(findings, "XSRC-007") == 1
+
+def test_priv_002_covers_builtin_operator_groups(clean_db):
+    who = _who()
+    events = [ad_sim.build_group_add_event(BASE_TIME + timedelta(hours=i), who, who, group) for i, group in enumerate(["Backup Operators", "Account Operators", "Server Operators"])]
+    assert _fired(_ad_replay(events), "PRIV-002") == 3
+
+def test_auth_020_ignores_routine_network_logons_to_the_dc(clean_db):
+    who = _who()
+    routine = ad_sim.build_logon_event(BASE_TIME, who, "dc01", "10.10.30.14", 3, workstation="ws-012")
+    interactive = ad_sim.build_logon_event(BASE_TIME + timedelta(hours=1), who, "dc01", "10.10.30.14", 10, workstation="ws-012")
+    assert _fired(_ad_replay([routine]), "AUTH-020") == 0
+    assert _fired(_ad_replay([interactive]), "AUTH-020") == 1
+
+def test_defend_016_ignores_onedrive_run_key_write(clean_db):
+    upsert_identity("user-011", "mary.smith", "Mary Smith")
+    who, host = {"external_id": "user-011", "username": "mary.smith"}, {"external_id": "device-011", "hostname": "ws-011"}
+    onedrive = def_sim.build_registry_event(1, BASE_TIME, who, host, def_sim.RUN_KEY, "OneDrive", "C:\\\\Users\\\\user-011\\\\AppData\\\\Local\\\\Microsoft\\\\OneDrive\\\\OneDrive.exe /background", "onedrive.exe")
+    reg = def_sim.build_registry_event(2, BASE_TIME + timedelta(hours=1), who, host, def_sim.RUN_KEY, "Updater", "C:\\\\Users\\\\Public\\\\u.exe", "reg.exe")
+    assert _fired(_defender_replay([onedrive]), "DEFEND-016") == 0
+    assert _fired(_defender_replay([reg]), "DEFEND-016") == 1

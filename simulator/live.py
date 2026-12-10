@@ -1,3 +1,4 @@
+import copy
 import math
 import random
 import re
@@ -7,7 +8,7 @@ from zoneinfo import ZoneInfo
 from simulator.config import SIMULATOR_SEED, SIMULATOR_TZ
 from simulator.inventory import generate_inventory
 from simulator import ad_events, defender_events, meraki_events, meraki_syslog
-from simulator.cross_source import build_failed_login_event, build_ids_alert_event, build_defender_process_event
+from simulator.cross_source import build_failed_login_event, build_ids_alert_event, build_defender_process_event, build_tls_decrypt_alert_event
 
 SOURCES = ("ad", "defender", "meraki", "meraki_syslog")
 
@@ -39,6 +40,36 @@ SCENARIOS = {
     "xsrc_ad_meraki": {"sources": ("ad", "meraki"), "rules": {"AUTH-001", "XSRC-001"}, "span": 3},
     "xsrc_defender_c2": {"sources": ("defender", "meraki"), "rules": {"DEFEND-005", "MERAKI-001", "XSRC-002"}, "span": 3},
     "xsrc_meraki_dropper": {"sources": ("meraki", "defender"), "rules": {"MERAKI-009", "MERAKI-011", "DEFEND-008", "XSRC-003"}, "span": 4},
+    "ad_lockout_burst": {"sources": ("ad",), "rules": {"AUTH-017", "AUTH-018"}, "span": 6},
+    "ad_student_rdp_server": {"sources": ("ad",), "rules": {"AUTH-019"}, "span": 1},
+    "ad_student_dc_logon": {"sources": ("ad",), "rules": {"AUTH-020"}, "span": 1},
+    "ad_kerberoasting": {"sources": ("ad",), "rules": {"KERB-001", "KERB-002"}, "span": 3},
+    "ad_asrep_roast": {"sources": ("ad",), "rules": {"KERB-003"}, "span": 1},
+    "ad_admin_add_log_cleared": {"sources": ("ad",), "rules": {"PRIV-002", "AUDIT-001", "XSRC-007"}, "span": 3},
+    "ad_universal_admin_add": {"sources": ("ad",), "rules": {"PRIV-003"}, "span": 1},
+    "ad_account_creation_burst": {"sources": ("ad",), "rules": {"ACCT-001"}, "span": 5},
+    "ad_backdoor_account": {"sources": ("ad",), "rules": {"AUTH-001", "AUTH-002", "ACCT-002"}, "span": 2},
+    "defender_run_key": {"sources": ("defender",), "rules": {"DEFEND-016"}, "span": 1},
+    "defender_av_disabled": {"sources": ("defender",), "rules": {"DEFEND-017"}, "span": 1},
+    "defender_startup_drop": {"sources": ("defender",), "rules": {"DEFEND-018"}, "span": 1},
+    "defender_ransomware": {"sources": ("defender",), "rules": {"DEFEND-019", "DEFEND-020", "DEFEND-028"}, "span": 3},
+    "defender_lsass_comsvcs": {"sources": ("defender",), "rules": {"DEFEND-021"}, "span": 1},
+    "defender_lsass_procdump": {"sources": ("defender",), "rules": {"DEFEND-022"}, "span": 1},
+    "defender_log_wipe": {"sources": ("defender",), "rules": {"DEFEND-023", "DEFEND-024"}, "span": 1},
+    "defender_ps_public": {"sources": ("defender",), "rules": {"DEFEND-025"}, "span": 1},
+    "defender_bad_port": {"sources": ("defender",), "rules": {"DEFEND-026"}, "span": 1},
+    "defender_encoded_ps_run_key": {"sources": ("defender",), "rules": {"DEFEND-005", "DEFEND-016", "DEFEND-027"}, "span": 1},
+    "xsrc_kerberoast_lsass": {"sources": ("ad", "defender"), "rules": {"KERB-001", "KERB-002", "DEFEND-021", "XSRC-006"}, "span": 5},
+    "xsrc_run_key_ddns": {"sources": ("defender", "meraki_syslog"), "rules": {"DEFEND-016", "XSRC-008"}, "span": 5},
+    "xsrc_lsass_exfil": {"sources": ("defender", "meraki_syslog"), "rules": {"DEFEND-021", "XSRC-009", "MERAKI-030"}, "span": 5},
+    "meraki_cryptominer_ids": {"sources": ("meraki",), "rules": {"MERAKI-026"}, "span": 1},
+    "meraki_lnk_download": {"sources": ("meraki",), "rules": {"MERAKI-031"}, "span": 1},
+    "meraki_tor_after_malware": {"sources": ("meraki", "meraki_syslog"), "rules": {"MERAKI-009", "MERAKI-027", "MERAKI-032"}, "span": 5},
+    "syslog_tor_site": {"sources": ("meraki_syslog",), "rules": {"MERAKI-027"}, "span": 1},
+    "syslog_mining_pool": {"sources": ("meraki_syslog",), "rules": {"MERAKI-028"}, "span": 1},
+    "syslog_outbound_ssh": {"sources": ("meraki_syslog",), "rules": {"MERAKI-029"}, "span": 1},
+    "syslog_file_sharing": {"sources": ("meraki_syslog",), "rules": {"MERAKI-030"}, "span": 1},
+    "xsrc_three_source": {"sources": ("ad", "defender", "meraki"), "rules": {"AUTH-001", "AUTH-002", "DEFEND-005", "XSRC-004", "MERAKI-013", "XSRC-005"}, "span": 12},
 }
 ROTATING_SCENARIOS = sorted(name for name in SCENARIOS if name != "ad_long_session")
 
@@ -120,7 +151,7 @@ def _scenario_plan(key: tuple, hour: int):
     owner = next(i for i in identities if i["external_id"] == host["primary_identity_id"])
     # the second identity in a reset/escalation is the admin doing it
     admin = identities[(identities.index(owner) + 10) % len(identities)]
-    quiet_identities = {owner["username"], admin["username"]} if name in ("ad_mass_password_reset", "ad_privilege_escalation") else {owner["username"]}
+    quiet_identities = {owner["username"], admin["username"]} if name in ("ad_mass_password_reset", "ad_privilege_escalation", "ad_universal_admin_add") else {owner["username"]}
     owners_by_username = {i["username"]: i["external_id"] for i in identities}
     quiet_owner_ids = {owners_by_username[u] for u in quiet_identities}
     quiet_hosts = {host["hostname"]} | {d["hostname"] for d in devices if d.get("primary_identity_id") in quiet_owner_ids}
@@ -175,6 +206,52 @@ def _build_scenario(plan: dict, devices: list[dict], bad_ip) -> dict:
         if not bad_ip:
             return {}
         return {"meraki_syslog": meraki_syslog.inject_known_bad_ip_scenario([_anchor("meraki_syslog", start)], seed, [owner], syslog_devices, 0, bad_ip)[1:]}
+    if name == "ad_lockout_burst":
+        return {"ad": ad_events.scenario_lockout_burst(start, owner, host)}
+    if name == "ad_student_rdp_server":
+        return {"ad": ad_events.scenario_student_rdp_server(start, owner, host, next(d["hostname"] for d in devices if d["device_type"] == "server"))}
+    if name == "ad_student_dc_logon":
+        return {"ad": ad_events.scenario_student_dc_logon(start, owner, host)}
+    if name == "ad_kerberoasting":
+        return {"ad": ad_events.scenario_kerberoasting(start, owner, host, devices)}
+    if name == "ad_asrep_roast":
+        return {"ad": ad_events.scenario_asrep_roast(start, owner, host)}
+    if name == "ad_admin_add_log_cleared":
+        return {"ad": ad_events.scenario_admin_add_log_cleared(start, owner, host)}
+    if name == "ad_universal_admin_add":
+        return {"ad": ad_events.scenario_universal_admin_add(start, owner, admin)}
+    if name == "ad_account_creation_burst":
+        return {"ad": ad_events.scenario_account_creation_burst(start, owner)}
+    if name == "ad_backdoor_account":
+        return {"ad": ad_events.scenario_backdoor_account(start, owner, host)}
+    defender_scenarios = {
+        "defender_run_key": defender_events.scenario_run_key, "defender_av_disabled": defender_events.scenario_defender_disabled,
+        "defender_startup_drop": defender_events.scenario_startup_drop, "defender_ransomware": defender_events.scenario_ransomware,
+        "defender_lsass_comsvcs": defender_events.scenario_lsass_comsvcs, "defender_lsass_procdump": defender_events.scenario_procdump_lsass,
+        "defender_log_wipe": defender_events.scenario_log_wipe, "defender_ps_public": defender_events.scenario_powershell_public,
+        "defender_bad_port": defender_events.scenario_bad_port, "defender_encoded_ps_run_key": defender_events.scenario_encoded_ps_run_key,
+    }
+    if name in defender_scenarios:
+        return {"defender": defender_scenarios[name](start, owner, host, report_id + 10)}
+    if name == "meraki_cryptominer_ids":
+        return {"meraki": meraki_events.scenario_cryptominer_ids(start, host)}
+    if name == "meraki_lnk_download":
+        return {"meraki": meraki_events.scenario_lnk_download(start, host)}
+    if name == "meraki_tor_after_malware":
+        return {"meraki": meraki_events.scenario_malicious_document(start, host), "meraki_syslog": meraki_syslog.scenario_tor_site(start + timedelta(minutes=4), host)}
+    syslog_scenarios = {"syslog_tor_site": meraki_syslog.scenario_tor_site, "syslog_mining_pool": meraki_syslog.scenario_mining_pool,
+                        "syslog_outbound_ssh": meraki_syslog.scenario_outbound_ssh, "syslog_file_sharing": meraki_syslog.scenario_file_sharing}
+    if name in syslog_scenarios:
+        return {"meraki_syslog": syslog_scenarios[name](start, host)}
+    if name == "xsrc_kerberoast_lsass":
+        return {"ad": ad_events.scenario_kerberoasting(start, owner, host, devices),
+                "defender": defender_events.scenario_lsass_comsvcs(start + timedelta(minutes=4), owner, host, report_id + 10)}
+    if name == "xsrc_run_key_ddns":
+        return {"defender": defender_events.scenario_run_key(start, owner, host, report_id + 10),
+                "meraki_syslog": [meraki_syslog.build_url_line(rng, start + timedelta(minutes=4), host, "198.51.100.40", "http://upd.duckdns.org/c")]}
+    if name == "xsrc_lsass_exfil":
+        return {"defender": defender_events.scenario_lsass_comsvcs(start, owner, host, report_id + 10),
+                "meraki_syslog": [meraki_syslog.build_url_line(rng, start + timedelta(minutes=4), host, "31.216.145.5", "https://mega.nz/file/upload")]}
     if name == "xsrc_ad_meraki":
         # priority "2" so the alert only fires as the sequence, not MERAKI-004 on its own
         return {
@@ -186,6 +263,18 @@ def _build_scenario(plan: dict, devices: list[dict], bad_ip) -> dict:
             "defender": [build_defender_process_event(host, owner, start, "powershell.exe", "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
                                                       "powershell.exe -nop -w hidden -enc SQBFAFgAIAAoAE4AZQB3AC0ATwBiAGoAZQBjAHQA", report_id + 1)],
             "meraki": [meraki_events.build_ids_alert_event(rng, start + timedelta(minutes=2), host, meraki_events.RULE_IDS_MESSAGES["MALWARE-CNC"], "1", True, "198.51.100.23")],
+        }
+    if name == "xsrc_three_source":
+        failures = [build_failed_login_event(owner, host, start + timedelta(seconds=i)) for i in range(5)]
+        success = copy.deepcopy(failures[-1])
+        success["EventID"] = 4624
+        success["TimeCreated"] = (start + timedelta(seconds=30)).isoformat()
+        success["EventData"]["Status"] = success["EventData"]["SubStatus"] = "0x0"
+        return {
+            "ad": failures + [success],
+            "defender": [build_defender_process_event(host, owner, start + timedelta(minutes=5), "powershell.exe", "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+                                                      "powershell.exe -nop -w hidden -enc SQBFAFgAIAAoAE4AZQB3AC0ATwBiAGoAZQBjAHQA", report_id + 3)],
+            "meraki": [build_tls_decrypt_alert_event(host, start + timedelta(minutes=10), 51515, server_name="c2-relay.duckdns.org", nbar_application="unknown")],
         }
     return {
         "meraki": [meraki_events.build_file_scanned_event(rng, start, host, "MS_EXE", "http://cdn-dl.example.net/payload/update.exe", "Malicious", "Blocked", "W32.Agent.Trojan::1201", "198.51.100.23")],
@@ -226,6 +315,8 @@ def _benign_ad(rng, time, identities, devices) -> list:
     if roll < 0.01 and len(identities) > 1:
         subject = rng.choice(identities)
         return [ad_events._build_group_membership_event(time, subject, rng.choice([i for i in identities if i != subject]), ad_events.NON_SENSITIVE_GROUP)]
+    if roll < 0.06:
+        return ad_events.benign_extra_event(rng, time, identities, devices)
 
     identity = rng.choice(identities)
     device = rng.choice(devices)
@@ -260,6 +351,8 @@ def _activities(key: tuple, source: str, minute: int) -> tuple:
         time = datetime.fromtimestamp(minute * 60 + rng.random() * 59.999, timezone.utc)
         if source == "ad":
             events += _benign_ad(rng, time, people, machines)
+        elif source == "defender" and rng.random() < 0.4:
+            events.append(defender_events.benign_extra_event(rng, minute * 100 + 50 + index, time, people, machines))
         elif source == "defender":
             file_name = rng.choice(defender_events.BENIGN_FILENAMES)
             initiating = rng.choice(defender_events.NON_OFFICE_INITIATORS) if file_name in ("cmd.exe", "powershell.exe") else "explorer.exe"

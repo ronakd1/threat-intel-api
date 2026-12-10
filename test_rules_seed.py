@@ -9,7 +9,7 @@ VALID_KINDS = {"match", "count_threshold", "sequence", "duration"}
 def test_rule_batch_has_unique_ids_and_valid_condition_kinds():
     rule_ids = [rule["rule_id"] for rule in AD_IDENTITY_RULES]
     assert len(rule_ids) == len(set(rule_ids))
-    assert 15 <= len(AD_IDENTITY_RULES) <= 20
+    assert len(AD_IDENTITY_RULES) == 31
     for expected_id in ("SESSION-001", "PRIV-001", "CRED-001"):
         assert expected_id in rule_ids
 
@@ -77,18 +77,18 @@ def test_seed_rules_backfills_one_deployment_per_rule(clean_db):
 
 def test_cross_source_rule_batch_has_valid_shape():
     by_id = {rule["rule_id"]: rule for rule in CROSS_SOURCE_RULES}
-    assert set(by_id) == {"XSRC-001", "XSRC-002", "XSRC-003"}
+    assert set(by_id) == {"XSRC-001", "XSRC-002", "XSRC-003", "XSRC-004", "XSRC-005", "XSRC-006", "XSRC-007", "XSRC-008", "XSRC-009"}
     assert all(rule["condition"]["kind"] == "sequence" for rule in CROSS_SOURCE_RULES)
-    assert [by_id[r]["condition"]["after_rule_id"] for r in ("XSRC-001", "XSRC-002", "XSRC-003")] == ["AUTH-001", "DEFEND-005", "MERAKI-009"]
+    assert [by_id[r]["condition"]["after_rule_id"] for r in ("XSRC-001", "XSRC-002", "XSRC-003", "XSRC-004", "XSRC-005")] == ["AUTH-001", "DEFEND-005", "MERAKI-009", "AUTH-002", "XSRC-004"]
     assert by_id["XSRC-002"]["condition"]["group_by"] == by_id["XSRC-003"]["condition"]["group_by"] == "hostname"
     assert by_id["XSRC-003"]["logsource"]["category"] == "process_execution"
 
-def test_seed_rules_total_is_62(clean_db):
-    assert seed_rules() == 62
+def test_seed_rules_total_is_100(clean_db):
+    assert seed_rules() == 100
 
 def test_meraki_syslog_rule_batch_has_valid_shape():
     rule_ids = [rule["rule_id"] for rule in MERAKI_SYSLOG_RULES]
-    assert rule_ids == [f"MERAKI-0{n}" for n in range(16, 26)]
+    assert rule_ids == [f"MERAKI-0{n}" for n in [*range(16, 26), *range(27, 31)]]
     for rule in MERAKI_SYSLOG_RULES:
         assert rule["condition"]["kind"] in VALID_KINDS
         assert rule["logsource"]["category"] in ("network_connection", "web_request")
@@ -110,10 +110,10 @@ def test_seed_rules_deploys_cross_source_rule(clean_db):
 
 def test_defender_rule_batch_has_unique_ids_and_valid_condition_kinds():
     rule_ids = [rule["rule_id"] for rule in DEFENDER_PROCESS_RULES]
-    assert len(rule_ids) == len(set(rule_ids)) == 15
+    assert len(rule_ids) == len(set(rule_ids)) == 28
     for rule in DEFENDER_PROCESS_RULES:
         assert rule["condition"]["kind"] in VALID_KINDS
-        assert rule["logsource"]["category"] == "process_execution"
+        assert rule["logsource"]["category"] in ("process_execution", "registry", "file_activity", "endpoint_network")
 
 def test_defender_rule_batch_has_mitre_tactics_and_risk_scenario_tags():
     for rule in DEFENDER_PROCESS_RULES:
@@ -129,10 +129,11 @@ def test_seed_rules_deploys_defender_rules_with_defender_technology(clean_db):
 
 def test_meraki_rule_batch_has_unique_ids_and_valid_condition_kinds():
     rule_ids = [rule["rule_id"] for rule in MERAKI_NETWORK_RULES]
-    assert len(rule_ids) == len(set(rule_ids)) == 15
+    assert len(rule_ids) == len(set(rule_ids)) == 18
     for rule in MERAKI_NETWORK_RULES:
         assert rule["condition"]["kind"] in VALID_KINDS
-        assert rule["logsource"]["category"] == "network_security"
+        # MERAKI-032 follows an AMP verdict into the URL log
+        assert rule["logsource"]["category"] in ("network_security", "web_request")
 
 def test_meraki_rule_batch_has_mitre_tactics_and_risk_scenario_tags():
     for rule in MERAKI_NETWORK_RULES:

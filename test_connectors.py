@@ -432,3 +432,30 @@ def test_meraki_syslog_connector_fetches_lines():
         batch = MerakiSyslogConnector().fetch("0")
     assert batch == {"events": [SYSLOG_FW_LINE], "next_cursor": "1"}
     assert get.call_args.args[0].endswith("/sim/meraki/syslog") and get.call_args.kwargs["params"] == {"cursor": "0", "limit": 500}
+
+def test_ingest_ad_1102_without_event_data_persists(clean_db):
+    upsert_identity("user-001", "dadmin", "D Admin")
+    payload = {"EventID": 1102, "TimeCreated": "2026-01-01T12:00:00+00:00", "Computer": "dc01.corp.local", "Channel": "Security",
+               "UserData": {"LogFileCleared": {"SubjectUserSid": "S-1-5-21-1-2-3-1104", "SubjectUserName": "dadmin", "SubjectDomainName": "CORP", "SubjectLogonId": "0x55cd1d"}}}
+    result = ingest_ad_events([payload])
+    assert result["persisted"] == 1
+    assert result["normalized_events"][0].identity_id is not None
+
+def test_ingest_ad_machine_account_service_ticket_has_no_identity(clean_db):
+    upsert_identity("user-001", "ws-001", "Not A Machine")
+    payload = {"EventID": 4769, "TimeCreated": "2026-01-01T12:00:00+00:00", "Computer": "dc01.corp.local", "Channel": "Security",
+               "EventData": {"TargetUserName": "ws-001$@CORP.LOCAL", "TargetDomainName": "CORP.LOCAL", "ServiceName": "ldap/dc01", "ServiceSid": "S-1-5-21-1-2-3-1000",
+                             "TicketOptions": "0x40810000", "TicketEncryptionType": "0x12", "IpAddress": "::ffff:10.10.20.11", "IpPort": "50000", "Status": "0x0"}}
+    result = ingest_ad_events([payload])
+    assert result["persisted"] == 1
+    assert result["normalized_events"][0].identity_id is None
+
+def test_ingest_defender_registry_event_keeps_its_own_raw_event_type(clean_db):
+    upsert_identity("user-001", "mary.smith", "Mary Smith")
+    payload = {"Timestamp": "2026-01-01T12:00:00+00:00", "DeviceId": "device-sha-device-011", "DeviceName": "ws-011.corp.local", "ActionType": "RegistryValueSet",
+               "RegistryKey": "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", "RegistryValueType": "String", "RegistryValueName": "u",
+               "RegistryValueData": "u.exe", "InitiatingProcessAccountDomain": "corp", "InitiatingProcessAccountName": "mary.smith", "InitiatingProcessFileName": "reg.exe", "ReportId": 5}
+    result = ingest_defender_events([payload])
+    assert result["normalized_events"][0].identity_id is not None
+    with Session(engine) as session:
+        assert session.exec(select(SecurityEvent)).one().event_type == "registry_value_set"

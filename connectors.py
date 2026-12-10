@@ -30,7 +30,8 @@ class ADConnector:
         return {"events": data["events"], "next_cursor": data["next_cursor"]}
 
 def _external_event_id(raw_event: dict) -> str:
-    event_data = raw_event["EventData"]
+    # 1102 carries its fields under UserData/LogFileCleared, not EventData
+    event_data = raw_event["EventData"] if "EventData" in raw_event else raw_event["UserData"]
     fingerprint = f"{raw_event['EventID']}:{raw_event['TimeCreated']}:{raw_event['Computer']}:{json.dumps(event_data, sort_keys=True)}"
     return hashlib.sha256(fingerprint.encode()).hexdigest()
 
@@ -112,7 +113,7 @@ def ingest_defender_events(events: list[dict]) -> dict:
             source="defender",
             external_event_id=external_event_id,
             occurred_at=normalized["event_time"],
-            event_type="process_creation",
+            event_type="process_creation" if normalized["category"] == "process_execution" else normalized["action"],
             hostname=event.get("DeviceName"),
             payload=event,
         )

@@ -185,3 +185,20 @@ def inject_malicious_file_then_alert_scenario(events: list[dict], seed: int, ide
     alert_event = build_ids_alert_event(rng, current_time, device, RULE_IDS_MESSAGES["MALWARE-CNC"], "1", False, "198.51.100.23")
 
     return events[:at_index + 1] + [file_event, alert_event] + events[at_index + 1:]
+
+# ---- scenarios for the MERAKI-026/031/032 rules: plain event lists, shared by test_soc_e2e and simulator/live ----
+
+# modeled on Talos PUA-OTHER coin-miner signatures; the exact msg/SID weren't verifiable, rules key on "cryptocurrency"
+CRYPTOMINER_IDS = ("PUA-OTHER XMRig cryptocurrency mining pool connection attempt", "1:45549:1", "18")
+
+def scenario_cryptominer_ids(start, host: dict) -> list[dict]:
+    rng = random.Random(f"miner:{host['hostname']}")
+    return [build_ids_alert_event(rng, start, host, CRYPTOMINER_IDS, "2", True, "45.9.148.117", 3333)]
+
+def scenario_lnk_download(start, host: dict) -> list[dict]:
+    rng = random.Random(f"lnk:{host['hostname']}")
+    return [build_file_scanned_event(rng, start, host, "OTHER", "http://files.example-share.net/d/Report.pdf.lnk", "Clean", "Allowed", "", "185.199.110.153")]
+
+def scenario_malicious_document(start, host: dict) -> list[dict]:
+    rng = random.Random(f"maldoc:{host['hostname']}")
+    return [build_file_scanned_event(rng, start, host, "PDF", "http://cdn-dl.example.net/docs/report.pdf", "Malicious", "Blocked", "PDF.Exploit.Agent::1201", "198.51.100.23")]

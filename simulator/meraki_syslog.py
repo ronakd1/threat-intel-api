@@ -129,3 +129,20 @@ def load_known_bad_ip(seed: int, database_url: str | None = None) -> str:
     except SQLAlchemyError:
         return FALLBACK_BAD_IP
     return random.Random(seed).choice(rows) if rows else FALLBACK_BAD_IP
+
+# ---- scenarios for the MERAKI-027..030 rules ----
+
+def _rng(kind: str, host: dict) -> random.Random:
+    return random.Random(f"{kind}:{host['hostname']}")
+
+def scenario_tor_site(start, host: dict) -> list[str]:
+    return [build_url_line(_rng("tor", host), start, host, "116.202.120.181", "https://www.torproject.org/download/")]
+
+def scenario_mining_pool(start, host: dict) -> list[str]:
+    return [build_firewall_line(_rng("pool", host), start, host, "45.9.148.117", "tcp", 3333, True)]
+
+def scenario_outbound_ssh(start, host: dict) -> list[str]:
+    return [build_firewall_line(_rng("ssh", host), start, host, "51.158.64.12", "tcp", 22, True)]
+
+def scenario_file_sharing(start, host: dict) -> list[str]:
+    return [build_url_line(_rng("share", host), start, host, "31.216.145.5", "https://mega.nz/file/upload")]
